@@ -104,6 +104,9 @@
       "gatekeeperAssess": false,
       "entitlements": "electron/entitlements.mac.plist",
       "entitlementsInherit": "electron/entitlements.mac.inherit.plist",
+      "signIgnore": [
+        "/Contents/Resources/python/runtime/(?!bin/python3)(?!.*\\.(so|dylib)$).+"
+      ],
       "target": [
         "dmg",
         "zip"

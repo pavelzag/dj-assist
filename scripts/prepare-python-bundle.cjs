@@ -237,6 +237,184 @@ function verifyBundledEnvironment(runtimePython) {
   }
 }
 
+// ── Trimming ────────────────────────────────────────────────────────────────
+// Everything removed here is dead weight for the packaged app: it makes the
+// download bigger and every native file in it has to be codesigned one by one.
+// verifyAnalysisPipeline() below runs a real analysis afterwards, so a trim
+// that breaks the scanner fails the build instead of shipping.
+const STDLIB_TRIM = [
+  'tkinter', 'idlelib', 'turtledemo', 'turtle.py', 'test', 'ensurepip', 'lib2to3', 'pydoc_data',
+];
+// pip/setuptools/wheel are only needed to build the bundle, never at runtime.
+// scikit-learn comes in through librosa but is only used by librosa.segment and
+// librosa.decompose, which DJ Assist does not call (70 native files, ~47 MB).
+const SITE_PACKAGES_TRIM = [
+  'pip', 'setuptools', 'wheel', '_distutils_hack', 'distutils-precedence.pth', 'pkg_resources',
+  'sklearn', 'scikit_learn.libs',
+];
+const SITE_PACKAGES_TRIM_PREFIXES = ['pip-', 'setuptools-', 'wheel-', 'scikit_learn-'];
+const BIN_TRIM_PREFIXES = ['idle', '2to3', 'pydoc', 'pip', 'wheel', 'f2py', 'numba', 'pygmentize', 'markdown-it', 'flask', 'normalizer', 'tqdm', 'mid3', 'moggsplit', 'mutagen-'];
+const LIB_TRIM_PREFIXES = ['tcl', 'tk', 'itcl', 'thread', 'libtcl', 'libtk', 'Tix', 'sqlite3.'];
+const SOURCE_ONLY_EXTENSIONS = new Set(['.pyx', '.pxd', '.pxi', '.c', '.cpp', '.h', '.hpp', '.f', '.f90', '.exe']);
+
+function removeIfExists(target, removed) {
+  if (!fs.existsSync(target) && !isBrokenSymlink(target)) return;
+  fs.rmSync(target, { recursive: true, force: true });
+  removed.push(target);
+}
+
+function isBrokenSymlink(target) {
+  try {
+    return fs.lstatSync(target).isSymbolicLink() && !fs.existsSync(target);
+  } catch {
+    return false;
+  }
+}
+
+function stdlibRoot(root) {
+  const libDir = path.join(root, 'lib');
+  const versioned = fs.readdirSync(libDir).find((name) => /^python3\.\d+$/.test(name));
+  if (!versioned) throw new Error(`Could not find lib/python3.x under ${root}`);
+  return path.join(libDir, versioned);
+}
+
+function trimBundledRuntime(root = runtimeRoot) {
+  const removed = [];
+  const stdlib = stdlibRoot(root);
+  const sitePackages = path.join(stdlib, 'site-packages');
+
+  for (const name of STDLIB_TRIM) removeIfExists(path.join(stdlib, name), removed);
+  const dynload = path.join(stdlib, 'lib-dynload');
+  if (fs.existsSync(dynload)) {
+    for (const name of fs.readdirSync(dynload)) {
+      if (name.startsWith('_tkinter') || name.startsWith('_test') || name.startsWith('xxlimited') || name.startsWith('_xxtestfuzz')) {
+        removeIfExists(path.join(dynload, name), removed);
+      }
+    }
+  }
+
+  for (const name of SITE_PACKAGES_TRIM) removeIfExists(path.join(sitePackages, name), removed);
+  for (const name of fs.readdirSync(sitePackages)) {
+    if (SITE_PACKAGES_TRIM_PREFIXES.some((prefix) => name.startsWith(prefix)) && name.endsWith('-info')) {
+      removeIfExists(path.join(sitePackages, name), removed);
+    }
+  }
+
+  const binDir = path.join(root, 'bin');
+  if (fs.existsSync(binDir)) {
+    for (const name of fs.readdirSync(binDir)) {
+      if (BIN_TRIM_PREFIXES.some((prefix) => name.startsWith(prefix))) removeIfExists(path.join(binDir, name), removed);
+    }
+  }
+  const libDir = path.join(root, 'lib');
+  for (const name of fs.readdirSync(libDir)) {
+    if (LIB_TRIM_PREFIXES.some((prefix) => name.startsWith(prefix))) removeIfExists(path.join(libDir, name), removed);
+  }
+
+  // Test suites and build-only sources inside third-party packages. Keep .pyi:
+  // librosa (via lazy_loader) reads its __init__.pyi stubs at import time.
+  let prunedTestDirs = 0;
+  let prunedSourceFiles = 0;
+  const stack = [sitePackages];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'tests' || entry.name === 'test') {
+          fs.rmSync(entryPath, { recursive: true, force: true });
+          prunedTestDirs += 1;
+          continue;
+        }
+        stack.push(entryPath);
+      } else if (entry.isFile() && SOURCE_ONLY_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+        fs.rmSync(entryPath, { force: true });
+        prunedSourceFiles += 1;
+      }
+    }
+  }
+
+  return { removed, prunedTestDirs, prunedSourceFiles };
+}
+
+// ── Code-signing guard ──────────────────────────────────────────────────────
+// package.json mac.signIgnore tells electron-builder to sign only .so/.dylib
+// files and the interpreter under Resources/python/runtime: the other ~6,000
+// files (.pyc, data) are sealed by the app signature and signing them one by
+// one made release builds very slow. That is only safe if every Mach-O file in
+// the runtime matches the rule, so check it here and fail loudly otherwise.
+const MACHO_MAGICS = new Set(['feedface', 'feedfacf', 'cefaedfe', 'cffaedfe', 'cafebabe', 'bebafeca']);
+
+function isMachO(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(4);
+    if (fs.readSync(fd, header, 0, 4, 0) < 4) return false;
+    return MACHO_MAGICS.has(header.toString('hex'));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function isSignedByRule(relativePath) {
+  const posix = relativePath.split(path.sep).join('/');
+  return /\.(so|dylib)$/.test(posix) || /^bin\/python3/.test(posix);
+}
+
+function verifySigningCoverage(root = runtimeRoot) {
+  const unsigned = [];
+  let machO = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const entryPath = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(entryPath);
+        continue;
+      }
+      if (!entry.isFile() || !isMachO(entryPath)) continue;
+      machO += 1;
+      const relative = path.relative(root, entryPath);
+      if (!isSignedByRule(relative)) unsigned.push(relative);
+    }
+  }
+  if (unsigned.length > 0) {
+    throw new Error(
+      [
+        'These native binaries in the Python runtime would be skipped by mac.signIgnore in package.json,',
+        'so the app would fail notarization. Update the signIgnore pattern and isSignedByRule():',
+        ...unsigned.map((file) => `- ${file}`),
+      ].join('\n'),
+    );
+  }
+  return machO;
+}
+
+function verifyAnalysisPipeline(runtimePython) {
+  // Exercises the same librosa/scipy/numba paths the scanner uses.
+  const script = [
+    'import numpy as np, librosa',
+    'sr = 22050',
+    't = np.arange(sr * 6) / sr',
+    'y = (0.4 * np.sin(2 * np.pi * 220 * t) * (np.sin(2 * np.pi * 2 * t) > 0)).astype(np.float32)',
+    'onset = librosa.onset.onset_strength(y=y, sr=sr)',
+    'tempo, beats = librosa.beat.beat_track(onset_envelope=onset, sr=sr)',
+    'librosa.feature.rhythm.tempo(onset_envelope=onset, sr=sr)',
+    'chroma = librosa.feature.chroma_cqt(y=y, sr=sr)',
+    'assert chroma.shape[0] == 12',
+    'import dj_assist.scanner, dj_assist.cli',
+    'print("analysis-ok")',
+  ].join('\n');
+  const result = runOrThrow(runtimePython, ['-c', script], { cwd: repoRoot });
+  if (!(result.stdout || '').includes('analysis-ok')) {
+    throw new Error(`Bundled Python analysis smoke test failed for ${runtimePython}`);
+  }
+}
+
 function main() {
   const { root, executable, version } = resolveStandaloneSource();
   copyStandaloneRuntime(root);
@@ -246,7 +424,13 @@ function main() {
   }
 
   installIntoBundledRuntime(runtimePython);
+  const trim = trimBundledRuntime(runtimeRoot);
   verifyBundledEnvironment(runtimePython);
+  verifyAnalysisPipeline(runtimePython);
+  const nativeFiles = verifySigningCoverage(runtimeRoot);
+
+  console.log(`Trimmed ${trim.removed.length} runtime entries, ${trim.prunedTestDirs} test folders and ${trim.prunedSourceFiles} build-only source files.`);
+  console.log(`Native binaries to sign: ${nativeFiles}`);
 
   console.log(`Bundled self-contained Python runtime from ${root}`);
   console.log(`Source interpreter: ${executable}`);
@@ -255,4 +439,8 @@ function main() {
   console.log(`Bundled runtime interpreter: ${runtimePython}`);
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = { trimBundledRuntime, verifySigningCoverage, verifyAnalysisPipeline, isSignedByRule };
