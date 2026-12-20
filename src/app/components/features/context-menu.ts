@@ -11,8 +11,25 @@ let activeMenu: HTMLElement | null = null;
 let activeSubmenu: HTMLElement | null = null;
 let teardown: (() => void) | null = null;
 let restoreFocus: HTMLElement | null = null;
+let subCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelSubClose() {
+  if (subCloseTimer) clearTimeout(subCloseTimer);
+  subCloseTimer = null;
+}
+
+/** Close the submenu after a short grace period so the pointer can travel to it diagonally. */
+function scheduleSubClose() {
+  cancelSubClose();
+  subCloseTimer = setTimeout(() => {
+    subCloseTimer = null;
+    activeSubmenu?.remove();
+    activeSubmenu = null;
+  }, 350);
+}
 
 export function closeContextMenu(options: { restoreFocus?: boolean } = {}) {
+  cancelSubClose();
   activeSubmenu?.remove();
   activeSubmenu = null;
   activeMenu?.remove();
@@ -58,6 +75,7 @@ function bindMenu(menu: HTMLElement, items: MenuItem[], parentButton: HTMLButton
   const openSub = (button: HTMLButtonElement, focusFirst: boolean) => {
     const item = items[Number(button.dataset.index)];
     if (!item || item.kind === 'separator' || item.kind === 'heading' || !item.submenu?.length) return;
+    cancelSubClose();
     activeSubmenu?.remove();
     const sub = buildMenu(item.submenu);
     sub.classList.add('submenu');
@@ -67,8 +85,10 @@ function bindMenu(menu: HTMLElement, items: MenuItem[], parentButton: HTMLButton
     place(sub, fitsRight ? rect.right + 2 : rect.left - sub.offsetWidth - 2, rect.top - 4);
     bindMenu(sub, item.submenu, button);
     activeSubmenu = sub;
+    sub.addEventListener('mouseenter', cancelSubClose);
     if (focusFirst) focusables(sub)[0]?.focus();
   };
+  menu.addEventListener('contextmenu', (event) => event.preventDefault());
   menu.addEventListener('click', (event) => {
     const button = (event.target as Element).closest<HTMLButtonElement>('.context-menu-item');
     if (!button || button.disabled) return;
@@ -87,10 +107,10 @@ function bindMenu(menu: HTMLElement, items: MenuItem[], parentButton: HTMLButton
       if (!button) return;
       const item = items[Number(button.dataset.index)];
       if (item && item.kind !== 'separator' && item.kind !== 'heading' && item.submenu?.length) openSub(button, false);
-      else {
-        activeSubmenu?.remove();
-        activeSubmenu = null;
-      }
+      else scheduleSubClose();
+    });
+    menu.addEventListener('mouseleave', () => {
+      if (activeSubmenu) scheduleSubClose();
     });
   }
   menu.addEventListener('keydown', (event) => {
@@ -128,26 +148,20 @@ export function openContextMenu(options: { x: number; y: number; items: MenuItem
   place(menu, options.x, options.y);
   bindMenu(menu, options.items, null);
   activeMenu = menu;
+  // The menu stays until the user picks an item, presses Escape, or presses the
+  // mouse outside it (e.g. on another song). Scrolling, background list
+  // refreshes and window blur must not dismiss it.
+  const openedAt = performance.now();
   const onDown = (event: MouseEvent) => {
+    // Ignore the very mousedown that spawned the menu (right button / ctrl-click).
+    if (event.timeStamp <= openedAt) return;
     const target = event.target as Node;
     if (activeMenu?.contains(target) || activeSubmenu?.contains(target)) return;
     closeContextMenu();
   };
-  const onBlur = () => closeContextMenu();
-  const onScroll = (event: Event) => {
-    const target = event.target as Node;
-    if (activeMenu?.contains(target) || activeSubmenu?.contains(target)) return;
-    closeContextMenu();
-  };
-  setTimeout(() => {
-    document.addEventListener('mousedown', onDown, true);
-    window.addEventListener('blur', onBlur);
-    document.addEventListener('scroll', onScroll, true);
-  }, 0);
+  document.addEventListener('mousedown', onDown, true);
   teardown = () => {
     document.removeEventListener('mousedown', onDown, true);
-    window.removeEventListener('blur', onBlur);
-    document.removeEventListener('scroll', onScroll, true);
   };
   focusables(menu)[0]?.focus();
 }

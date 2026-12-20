@@ -7087,10 +7087,6 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           row.classList.add('dragging');
         });
         row.addEventListener('dragend', () => row.classList.remove('dragging'));
-        row.addEventListener('contextmenu', (event) => {
-          event.preventDefault();
-          openTrackContextMenu(Number(row.dataset.id), event.clientX, event.clientY, row);
-        });
         row.dataset.bound = 'true';
       }
       const checkbox = row.querySelector('.track-select[data-track-id]') as HTMLInputElement | null;
@@ -11564,6 +11560,27 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       }
       audio.play().catch(() => {});
     }
+
+    // ── Track list right-click ───────────────────────────────────────────────
+    // One delegated handler: rows are rebuilt often, so per-row listeners were
+    // missed. Right-click works on any row, selected or not.
+    listEl.addEventListener('mousedown', (event) => {
+      const row = (event.target as Element).closest<HTMLElement>('.row[data-id]');
+      if (!row || !(event.button === 2 || (event.button === 0 && event.ctrlKey))) return;
+      // A right-press on a draggable row can start a drag and swallow the menu.
+      row.draggable = false;
+      const restore = () => { row.draggable = true; };
+      document.addEventListener('mouseup', () => setTimeout(restore, 0), { once: true });
+      setTimeout(restore, 1500);
+    }, true);
+    listEl.addEventListener('contextmenu', (event) => {
+      const row = (event.target as Element).closest<HTMLElement>('.row[data-id]');
+      if (!row) return;
+      const trackId = Number(row.dataset.id);
+      if (!Number.isFinite(trackId) || !trackById(trackId)) return;
+      event.preventDefault();
+      openTrackContextMenu(trackId, event.clientX, event.clientY, row);
+    });
 
     // ── Keyboard playback toggle ─────────────────────────────────────────────
     document.addEventListener('keydown', (event) => {
