@@ -12,8 +12,8 @@ import {
 } from '@/lib/server-collections';
 import { isIgnoredGoogleDriveAudioFileName } from '@/lib/google-drive-files';
 import { googleFeaturesEnabled } from '@/lib/app-flavor';
-import { parseTrackSearchQuery } from '@/lib/track-search';
-import { effectiveGenre, genreInfo } from '@/lib/genres';
+import { matchesKeyFilter, parseTrackSearchQuery } from '@/lib/track-search';
+import { effectiveGenre, genreInfo, needsGenreLookup } from '@/lib/genres';
 import { toCamelot } from '@/lib/camelot';
 import {
   cloudSourceLabel,
@@ -263,6 +263,7 @@ function ensureSchema(): void {
     ['file_mtime', 'REAL'],
     ['genre', 'TEXT'],
     ['genre_override', 'TEXT'],
+    ['genre_lookup', 'TEXT'],
   ] as const;
   const trackExisting = new Set(
     db.prepare("SELECT name FROM pragma_table_info('tracks')").all().map((row) => String((row as Record<string, unknown>).name)),
@@ -466,6 +467,7 @@ export interface Track {
   manual_cues: Array<{ time: number; label?: string }> | null;
   genre: string | null;
   genre_override: string | null;
+  genre_lookup: string | null;
   created_at: Date | null;
 }
 
@@ -531,6 +533,7 @@ function mapTrack(row: Record<string, unknown>): Track {
     track_notes: row.track_notes == null ? null : String(row.track_notes),
     genre: row.genre == null ? null : String(row.genre),
     genre_override: row.genre_override == null ? null : String(row.genre_override),
+    genre_lookup: row.genre_lookup == null ? null : String(row.genre_lookup),
     embedded_album_art: toBoolean(row.embedded_album_art),
     ignored: toBoolean(row.ignored),
     manual_cues: parseJson<Array<{ time: number; label?: string }>>(row.manual_cues, []),
@@ -665,12 +668,13 @@ function sanitizeAlbumArtUrl(
   return value;
 }
 
-function serializeGenre(track: { genre?: string | null; genre_override?: string | null }) {
+function serializeGenre(track: { genre?: string | null; genre_override?: string | null; genre_lookup?: string | null }) {
   const effective = effectiveGenre(track);
   const info = genreInfo(effective);
   return {
     genre: track.genre ?? null,
     genre_override: track.genre_override ?? null,
+    genre_lookup: track.genre_lookup ?? null,
     effective_genre: effective,
     genre_family: info?.family ?? null,
     genre_color: info?.color ?? null,
@@ -873,6 +877,7 @@ export function serializeTrackGroup(
     ...serializeGenre({
       genre: preferValue(tracks, (track) => track.genre || null, base.genre),
       genre_override: preferValue(tracks, (track) => track.genre_override || null, base.genre_override),
+      genre_lookup: preferValue(tracks, (track) => track.genre_lookup || null, base.genre_lookup),
     }),
     embedded_album_art: tracks.some((track) => Boolean(track.embedded_album_art)),
     album_art_match_debug: preferValue(tracks, (track) => track.album_art_match_debug, base.album_art_match_debug),
@@ -918,6 +923,33 @@ function uniqueTracks(tracks: Track[]): Track[] {
 
 export async function getAllTracks(): Promise<Track[]> {
   return uniqueTracks(queryAll<Record<string, unknown>>('SELECT * FROM tracks ORDER BY artist, title, id').map(mapTrack));
+}
+
+/**
+ * Tracks with no usable genre (no override, no recognisable tag) that have not
+ * been looked up online yet. Tracks still waiting for the tag backfill
+ * (genre IS NULL) are left for later.
+ */
+export function listGenreLookupCandidates(): Array<{ id: number; artist: string; title: string; path: string }> {
+  return queryAll<{ id: number; artist: string | null; title: string | null; path: string | null; genre: string | null; genre_override: string | null }>(
+    'SELECT id, artist, title, path, genre, genre_override FROM tracks WHERE genre_lookup IS NULL AND genre IS NOT NULL',
+  )
+    .filter((row) => needsGenreLookup(row) && (String(row.title ?? '').trim() || String(row.path ?? '').trim()))
+    .map((row) => ({ id: Number(row.id), artist: String(row.artist ?? ''), title: String(row.title ?? ''), path: String(row.path ?? '') }));
+}
+
+/** Tracks with no genre to show at all (after override, tag and lookup). */
+export function countTracksWithoutGenre(): number {
+  return queryAll<{ genre: string | null; genre_override: string | null; genre_lookup: string | null }>(
+    'SELECT genre, genre_override, genre_lookup FROM tracks',
+  ).filter((row) => !effectiveGenre(row)).length;
+}
+
+/** Local (non-cloud) tracks scanned before genre support (genre is NULL). */
+export function countLocalTracksMissingGenre(): number {
+  return queryAll<{ path: string | null }>('SELECT path FROM tracks WHERE genre IS NULL')
+    .filter((row) => row.path && !isCloudTrackPathValue(String(row.path)))
+    .length;
 }
 
 export async function getAllTrackRows(): Promise<Track[]> {
@@ -1018,16 +1050,16 @@ export async function searchTrackRows(params: SearchParams): Promise<Track[]> {
     clauses.push('COALESCE(bpm_override, bpm, spotify_tempo) <= ?');
     values.push(params.bpmMax);
   }
-  if (params.key?.trim()) {
-    clauses.push('(UPPER(key) = ? OR UPPER(spotify_key) = ? OR UPPER(key_numeric) = ?)');
-    const normKey = params.key.trim().toUpperCase();
-    values.push(normKey, normKey, normKey);
-  }
   const rows = queryAll<Record<string, unknown>>(
     `SELECT * FROM tracks WHERE ${clauses.join(' AND ')} ORDER BY artist, title, id`,
     ...values,
   ).map(mapTrack);
-  return rows;
+  const keyFilter = params.key?.trim();
+  if (!keyFilter) return rows;
+  // Same matching as the client: Camelot ("8A"), compatible keys ("8A+") and
+  // musical notation ("Am"), against any of the stored key columns.
+  return rows.filter((row) => [row.key, row.key_numeric, row.spotify_key]
+    .some((value) => value && matchesKeyFilter(value, keyFilter)));
 }
 
 export async function updateTrackBpm(id: number, bpm: number): Promise<void> {

@@ -253,6 +253,63 @@ def waveform_peaks(file_path: Path, width: int) -> None:
     click.echo(json.dumps(payload))
 
 
+@main.command(name="backfill-genres")
+@click.option("--limit", type=int, default=0, help="Stop after this many tracks (0 = all).")
+def backfill_genres(limit: int) -> None:
+    """Fill the genre of tracks scanned before genre support, from file tags only.
+
+    Tracks whose genre is NULL get their tag text, or "" when the file has no
+    genre tag (so they are not read again). Missing and cloud files are left
+    alone. Prints a JSON summary.
+    """
+    from sqlalchemy import select
+
+    from .db import Track
+    from .scanner import read_genre_tag
+
+    db = _db()
+    session = db.get_session()
+    updated = tagged = missing = 0
+    try:
+        rows = session.execute(select(Track).where(Track.genre.is_(None))).scalars().all()
+        for track in rows:
+            path = str(track.path or "")
+            if not path or not Path(path).is_absolute() or not Path(path).is_file():
+                missing += 1
+                continue
+            genre = read_genre_tag(path)
+            track.genre = genre
+            updated += 1
+            if genre:
+                tagged += 1
+            if updated % 100 == 0:
+                session.commit()
+            if limit and updated >= limit:
+                break
+        session.commit()
+    finally:
+        session.close()
+    click.echo(json.dumps({"ok": True, "updated": updated, "tagged": tagged, "skipped": missing}))
+
+
+@main.command(name="lookup-genres")
+def lookup_genres() -> None:
+    """Look up genres online for tracks given as JSON on stdin.
+
+    Input: [{"id": 1, "artist": "...", "title": "...", "path": "..."}, ...].
+    Prints newline-delimited JSON progress events.
+    """
+    import sys
+
+    from .genre_lookup import emit_json, run_lookup
+
+    try:
+        tracks = json.loads(sys.stdin.read() or "[]")
+    except ValueError as error:
+        raise click.ClickException(f"invalid input: {error}") from error
+    run_lookup(_db(), [t for t in tracks if isinstance(t, dict) and "id" in t], emit_json)
+
+
 @main.command(name="analyze-file")
 @click.argument("file_path", type=click.Path(dir_okay=False, path_type=Path))
 @click.option(

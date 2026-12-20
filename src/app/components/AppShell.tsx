@@ -30,6 +30,7 @@ export default async function AppShell({
             <div className="quick-actions">
               <button type="button" className="btn" id="quick-choose-folder-btn">Add Music</button>
               <span className="scan-status" id="scan-status">Idle</span>
+              <span className="genre-lookup-status" id="genre-lookup-status" role="status" aria-live="polite" hidden />
               <button type="button" className="btn" id="quick-start-scan-btn">Start Scan</button>
               <button type="button" className="btn secondary" id="quick-analyze-all-artwork-btn">Analyze All Artwork</button>
               <div className="scan-progress compact" id="scan-progress">
@@ -102,6 +103,7 @@ export default async function AppShell({
             <button type="button" data-sort="duration-asc" id="sort-dur">Dur ▲</button>
             <button type="button" data-sort="album-asc" id="sort-album">Album ▲</button>
           </div>
+          <div className="genre-toggle-strip" id="genre-toggle-strip" role="group" aria-label="Show only these genres" hidden />
           <div className="list" id="track-list" />
           <div className="songs-fetch-indicator" id="songs-fetch-indicator" hidden>
             <span className="songs-fetch-dots" aria-hidden="true">

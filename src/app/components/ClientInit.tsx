@@ -5,8 +5,8 @@ import type { PlatformAdapter } from './platform';
 import { matchesGenreFilter, matchesKeyFilter, matchesTrackSearchQuery } from '@/lib/track-search';
 import { appFlavor as resolveAppFlavor } from '@/lib/app-flavor';
 import { compatibleKeys, toCamelot } from '@/lib/camelot';
-import { GENRE_FAMILIES, KNOWN_GENRES } from '@/lib/genres';
-import { GENRE_DISPLAY_MODES, applyGenreRowStyle, genrePillMarkup, parseGenreDisplayMode, trackGenreInfo, trackGenreLabel, type GenreDisplayMode } from './features/genre-ui';
+import { GENRE_FAMILIES, KNOWN_GENRES, defaultGenreColor, setGenreColorOverrides } from '@/lib/genres';
+import { GENRE_DISPLAY_MODES, applyGenreRowStyle, genreColorStyle, genreFilterParts, genrePillMarkup, parseGenreDisplayMode, trackGenreInfo, trackGenreLabel, type GenreDisplayMode } from './features/genre-ui';
 import { flowBpm, flowKey, mountSetFlowChart, pickBridgeTrack, summarizeFlow, transitionBadgeMarkup } from './features/set-flow';
 import { closeCamelotWheel, isCamelotWheelOpen, openCamelotWheel } from './features/camelot-wheel';
 import { closeContextMenu, isContextMenuOpen, openContextMenu, type MenuItem } from './features/context-menu';
@@ -199,6 +199,10 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       listShowRecent: boolean;
       listShowSourcePath: boolean;
       genreDisplay: GenreDisplayMode;
+      /** Style to restore when genre markings are switched back on. */
+      genreDisplayOn: Exclude<GenreDisplayMode, 'off'>;
+      genreLookup: boolean;
+      genreColors: Record<string, string>;
       theme: ThemePreference;
     };
     const defaultPreferences: Preferences = {
@@ -217,6 +221,9 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       listShowRecent: true,
       listShowSourcePath: true,
       genreDisplay: 'stripe',
+      genreDisplayOn: 'stripe',
+      genreLookup: true,
+      genreColors: {},
       theme: 'system',
     };
     let activeTrackId: number | null = null;
@@ -224,6 +231,14 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     let activeScanStatus = 'idle';
     let activeScanUnsubscribe: (() => void) | null = null;
     let backgroundRefreshTimer: ReturnType<typeof setInterval> | null = null;
+    let genreBackfillReloadTimer: ReturnType<typeof setTimeout> | null = null;
+    // Online genre lookup progress (polled while it runs).
+    let genreLookupState: { state: string; total: number; done: number; found: number; pending: number; message: string } | null = null;
+    let genreLookupPollTimer: ReturnType<typeof setTimeout> | null = null;
+    let genreLookupRequested = false;
+    let genreLookupCheckedAt = 0;
+    let genreLookupReloadedAt = 0;
+    let genreColorsSignature = '';
     let queuedDbRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     let refreshInFlight = false;
     let refreshQueued = false;
@@ -484,6 +499,14 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           listShowRecent: parsed.listShowRecent !== false,
           listShowSourcePath: parsed.listShowSourcePath !== false,
           genreDisplay: parseGenreDisplayMode(parsed.genreDisplay),
+          genreDisplayOn: (() => {
+            const mode = parseGenreDisplayMode(parsed.genreDisplayOn ?? parsed.genreDisplay);
+            return mode === 'off' ? 'stripe' : mode;
+          })(),
+          genreLookup: parsed.genreLookup !== false,
+          genreColors: parsed.genreColors && typeof parsed.genreColors === 'object'
+            ? Object.fromEntries(Object.entries(parsed.genreColors).filter(([, color]) => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)))
+            : {},
           theme: parseThemePreference(parsed.theme),
         };
       } catch {
@@ -4316,7 +4339,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
 
     function trackSubtitleParts(track: Record<string, unknown>): string[] {
       const parts: string[] = [];
-      const genrePill = genrePillMarkup(track, preferences.genreDisplay);
+      const genrePill = genrePillMarkup(track, preferences.genreDisplay, { pendingLookup: isGenreLookupPending(track) });
       if (genrePill) parts.push(genrePill);
       if (preferences.listShowAlbum && albumNameFor(track)) {
         parts.push(`<button type="button" class="nav-link inline subtle" data-nav-kind="album" data-nav-value="${esc(albumNameFor(track))}" data-nav-artist="${esc(track.artist ?? '')}">${esc(albumNameFor(track))}</button>`);
@@ -4936,13 +4959,18 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       });
       audio.dataset.trackId = String(trackId);
       audio.dataset.probeUrl = `/api/tracks/${trackId}/stream`;
-      if (String(audio.src ?? '') !== playbackUrl) {
+      // Only (re)load when the source changes: reloading the element that is
+      // already playing this track restarts it, which is heard as a skip.
+      const absolutePlaybackUrl = (() => {
+        try { return new URL(playbackUrl, window.location.href).href; } catch { return playbackUrl; }
+      })();
+      if (String(audio.src ?? '') !== absolutePlaybackUrl && String(audio.src ?? '') !== playbackUrl) {
         audio.src = playbackUrl;
-      }
-      try {
-        audio.load();
-      } catch {
-        // Best-effort only.
+        try {
+          audio.load();
+        } catch {
+          // Best-effort only.
+        }
       }
       updateNowPlayingBar(audio);
       try {
@@ -7017,7 +7045,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         key: track.effective_key ?? '',
         duration: track.duration ?? '',
         tags: Array.isArray(track.custom_tags) ? (track.custom_tags as string[]).join('|') : '',
-        genre: `${track.genre ?? ''}|${track.genre_override ?? ''}|${track.effective_genre ?? ''}`,
+        genre: `${track.genre ?? ''}|${track.genre_override ?? ''}|${track.genre_lookup ?? ''}|${isGenreLookupPending(track)}|${genreColorsSignature}`,
         art: track.album_art_url ?? '',
         active: Number(track.id) === activeTrackId,
         selected: selectedTrackIds.has(Number(track.id)),
@@ -7792,22 +7820,176 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       renderFilterBar(true);
     }
 
-    function genreFilterOptions(): string {
+    // ── Genre toggles, markings switch and online lookup status ─────────────
+    const genreStripOpenKey = 'dj-assist-genre-strip-open';
+    let genreStripOpen = (() => {
+      try { return localStorage.getItem(genreStripOpenKey) !== '0'; } catch { return true; }
+    })();
+
+    function genreCounts(): { counts: Map<string, number>; untagged: number } {
       const counts = new Map<string, number>();
       let untagged = 0;
       for (const track of tracks) {
-        const info = trackGenreInfo(track);
-        if (info) counts.set(info.genre, (counts.get(info.genre) ?? 0) + 1);
-        else if (!trackGenreLabel(track)) untagged += 1;
+        const label = trackGenreLabel(track);
+        if (label) counts.set(label, (counts.get(label) ?? 0) + 1);
+        else untagged += 1;
       }
-      const groups = GENRE_FAMILIES.map((family) => {
-        const options = family.genres
-          .filter((genre) => counts.has(genre.name) || activeGenreFilter === genre.name)
-          .map((genre) => `<option value="${esc(genre.name)}" ${activeGenreFilter === genre.name ? 'selected' : ''}>${esc(genre.name)} (${counts.get(genre.name) ?? 0})</option>`)
-          .join('');
-        return options ? `<optgroup label="${esc(family.label)}">${options}</optgroup>` : '';
-      }).join('');
-      return `<option value="">All genres</option>${groups}${untagged ? `<option value="none" ${activeGenreFilter === 'none' ? 'selected' : ''}>No genre (${untagged})</option>` : ''}`;
+      return { counts, untagged };
+    }
+
+    function genreToggleStripMarkup(): string {
+      const active = new Set(genreFilterParts(activeGenreFilter).map((part) => part.toLowerCase()));
+      const { counts, untagged } = genreCounts();
+      const chips = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([genre, count]) => {
+          const info = trackGenreInfo({ genre_override: genre });
+          const on = active.has(genre.toLowerCase());
+          const style = info ? ` style="${genreColorStyle(info.color)}"` : '';
+          return `<button type="button" class="genre-toggle ${on ? 'on' : ''} ${info ? '' : 'plain'}" data-genre-toggle="${esc(genre)}" aria-pressed="${on}"${style}><i></i>${esc(genre)}<span class="genre-toggle-count">${count}</span></button>`;
+        });
+      if (untagged) {
+        const on = active.has('none');
+        const pending = genreLookupActive();
+        chips.push(`<button type="button" class="genre-toggle missing ${on ? 'on' : ''}" data-genre-toggle="none" aria-pressed="${on}"><i></i>${pending ? 'Finding genre…' : 'No genre'}<span class="genre-toggle-count">${untagged}</span></button>`);
+      }
+      return chips.join('');
+    }
+
+    function renderGenreToggleStrip() {
+      const strip = document.getElementById('genre-toggle-strip');
+      if (!strip) return;
+      const hasGenres = tracks.length > 0;
+      strip.hidden = !genreStripOpen || !hasGenres;
+      if (strip.hidden) return;
+      const active = genreFilterParts(activeGenreFilter).length > 0;
+      strip.innerHTML = `<span class="genre-toggle-label">Show only</span>${genreToggleStripMarkup()}${active ? '<button type="button" class="genre-toggle clear" data-genre-toggle-clear>All genres</button>' : ''}`;
+    }
+
+    document.getElementById('genre-toggle-strip')?.addEventListener('click', (event) => {
+      const target = event.target as HTMLElement;
+      const genreToggle = target.closest<HTMLElement>('[data-genre-toggle]');
+      if (genreToggle) toggleGenreInFilter(genreToggle.dataset.genreToggle ?? '');
+      else if (target.closest('[data-genre-toggle-clear]')) setGenreFilter('');
+    });
+
+    function toggleGenreInFilter(genre: string) {
+      const parts = genreFilterParts(activeGenreFilter);
+      const index = parts.findIndex((part) => part.toLowerCase() === genre.toLowerCase());
+      if (index >= 0) parts.splice(index, 1);
+      else parts.push(genre);
+      setGenreFilter(parts.join(','));
+    }
+
+    function setGenreDisplay(mode: GenreDisplayMode) {
+      preferences.genreDisplay = mode;
+      if (mode !== 'off') preferences.genreDisplayOn = mode;
+      savePreferences();
+      renderList(tracks);
+      renderFilterBar(true);
+      const select = document.getElementById('pref-genre-display') as HTMLSelectElement | null;
+      if (select) select.value = mode;
+    }
+
+    function setGenreColor(genre: string, color: string, options: { live?: boolean } = {}) {
+      if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+      const fallback = defaultGenreColor(genre);
+      const next = { ...preferences.genreColors };
+      if (fallback && fallback.toLowerCase() === color.toLowerCase()) delete next[genre];
+      else next[genre] = color;
+      preferences.genreColors = next;
+      setGenreColorOverrides(next);
+      genreColorsSignature = JSON.stringify(next);
+      renderList(tracks);
+      if (!options.live) {
+        savePreferences();
+        renderFilterBar(true);
+        const reset = document.getElementById('genre-colors-reset') as HTMLButtonElement | null;
+        if (reset) reset.disabled = Object.keys(next).length === 0;
+      }
+    }
+
+    function genreLookupActive(): boolean {
+      return preferences.genreLookup && (genreLookupState?.state === 'running' || genreLookupState?.state === 'waiting');
+    }
+
+    function isGenreLookupPending(track: Record<string, unknown>): boolean {
+      return genreLookupActive() && track.genre_lookup == null && !trackGenreLabel(track);
+    }
+
+    function renderGenreLookupStatus() {
+      const el = document.getElementById('genre-lookup-status');
+      if (!el) return;
+      const state = genreLookupState;
+      if (!preferences.genreLookup || !state || state.state === 'idle') {
+        el.hidden = true;
+        return;
+      }
+      el.hidden = false;
+      el.dataset.state = state.state;
+      if (state.state === 'waiting') {
+        el.textContent = 'Genres: reading tags…';
+        el.title = 'Reading genre tags from your files before looking up the rest online.';
+      } else if (state.state === 'running') {
+        el.textContent = `Finding genres ${state.done} / ${state.total}`;
+        el.title = `Looking up genres online for tracks without a genre tag. Found ${state.found} so far.`;
+        el.style.setProperty('--progress', `${state.total ? Math.round((state.done / state.total) * 100) : 0}%`);
+      } else if (state.state === 'done') {
+        el.textContent = `Genres found for ${state.found} of ${state.total}`;
+        el.title = 'Online genre lookup finished. Tracks still without a genre can be set by hand (right-click).';
+      } else {
+        el.textContent = 'Genre lookup paused';
+        el.title = `${state.message || 'The online genre lookup stopped.'} It retries later.`;
+      }
+    }
+
+    async function fetchGenreLookupStatus(method: 'GET' | 'POST') {
+      try {
+        const res = await fetch('/api/genres/lookup', { method });
+        const body = await res.json().catch(() => null) as { status?: typeof genreLookupState } | null;
+        if (body?.status) genreLookupState = body.status;
+      } catch {
+        /* status stays as it was */
+      }
+    }
+
+    /** Start the online lookup when tracks lack a genre, then poll its progress. */
+    async function maybeStartGenreLookup(force = false) {
+      if (!preferences.genreLookup) return;
+      if (genreLookupRequested && !force) return;
+      genreLookupRequested = true;
+      await fetchGenreLookupStatus('POST');
+      renderGenreLookupStatus();
+      scheduleGenreLookupPoll();
+    }
+
+    function scheduleGenreLookupPoll() {
+      if (genreLookupPollTimer) clearTimeout(genreLookupPollTimer);
+      if (!genreLookupActive()) return;
+      genreLookupPollTimer = setTimeout(async () => {
+        genreLookupPollTimer = null;
+        const before = genreLookupState;
+        await fetchGenreLookupStatus(before?.state === 'waiting' ? 'POST' : 'GET');
+        renderGenreLookupStatus();
+        const finished = before && genreLookupState && before.state !== genreLookupState.state && !genreLookupActive();
+        // Refresh the list as genres arrive (every 15s) and once at the end.
+        if (finished || (genreLookupState && genreLookupState.found > (before?.found ?? 0) && Date.now() - genreLookupReloadedAt > 15_000)) {
+          genreLookupReloadedAt = Date.now();
+          await loadTracks(searchEl.value.trim());
+        }
+        if (finished) {
+          renderFilterBar(true);
+          if (genreLookupState?.state === 'done') {
+            setTimeout(() => {
+              if (genreLookupState?.state === 'done') {
+                genreLookupState = { ...genreLookupState, state: 'idle' };
+                renderGenreLookupStatus();
+              }
+            }, 20_000);
+          }
+        }
+        scheduleGenreLookupPoll();
+      }, 2000);
     }
 
     function renderFilterBar(force = false) {
@@ -7827,12 +8009,19 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         ? `<span class="saved-filter-draft"><input id="saved-filter-name" maxlength="60" placeholder="${esc(describeFilter(snapshot))}" aria-label="Saved filter name" /><button type="button" class="btn" id="saved-filter-confirm">Save</button><button type="button" class="btn secondary" id="saved-filter-cancel">Cancel</button></span>`
         : `<button type="button" class="chip nav-chip saved-filter-new" id="saved-filter-new" ${canSave ? '' : 'disabled title="Set a search, BPM, key or genre filter first"'}>+ Save filter</button>`;
       const anyActive = canSave;
+      const markingsOn = preferences.genreDisplay !== 'off';
+      const genreParts = genreFilterParts(activeGenreFilter);
+      const genreSummary = genreParts.length
+        ? `Genres: ${genreParts.map((part) => (part === 'none' ? 'No genre' : part)).join(', ')}`
+        : 'Genres';
       quickFilterBarEl.innerHTML = `
-        <label class="genre-filter-select"><span class="visually-hidden">Genre</span><select id="genre-filter" aria-label="Filter by genre">${genreFilterOptions()}</select></label>
+        <button type="button" class="chip nav-chip genre-strip-toggle ${genreParts.length ? 'active' : ''}" id="genre-strip-toggle" aria-expanded="${genreStripOpen}" title="Show or hide the genre filter toggles">${esc(genreSummary)} ${genreStripOpen ? '▴' : '▾'}</button>
+        <button type="button" class="chip nav-chip genre-markings-toggle ${markingsOn ? 'active' : ''}" id="genre-markings-toggle" aria-pressed="${markingsOn}" title="Show or hide genre colours and labels in the songs list">Genre colours: ${markingsOn ? 'On' : 'Off'}</button>
         ${chips}
         ${saveControl}
         ${anyActive ? '<button type="button" class="chip nav-chip subtle" id="clear-song-filters">Clear filters</button>' : ''}
       `;
+      renderGenreToggleStrip();
       if (savingFilterDraft) requestAnimationFrame(() => document.getElementById('saved-filter-name')?.focus());
     }
 
@@ -7849,6 +8038,17 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
 
     quickFilterBarEl?.addEventListener('click', (event) => {
       const target = event.target as HTMLElement;
+      if (target.closest('#genre-strip-toggle')) {
+        genreStripOpen = !genreStripOpen;
+        try { localStorage.setItem(genreStripOpenKey, genreStripOpen ? '1' : '0'); } catch { /* ignore */ }
+        renderFilterBar(true);
+        return;
+      }
+      if (target.closest('#genre-markings-toggle')) {
+        setGenreDisplay(preferences.genreDisplay === 'off' ? preferences.genreDisplayOn : 'off');
+        showToast(preferences.genreDisplay === 'off' ? 'Genre colours hidden.' : 'Genre colours shown.', 'info');
+        return;
+      }
       const apply = target.closest<HTMLElement>('[data-saved-filter]');
       if (apply) {
         const filter = savedFilters.find((item) => item.id === apply.dataset.savedFilter);
@@ -7880,10 +8080,6 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         return;
       }
       if (target.closest('#clear-song-filters')) clearAllSongFilters();
-    });
-    quickFilterBarEl?.addEventListener('change', (event) => {
-      const target = event.target as HTMLSelectElement;
-      if (target.id === 'genre-filter') setGenreFilter(target.value);
     });
     quickFilterBarEl?.addEventListener('keydown', (event) => {
       const target = event.target as HTMLElement;
@@ -7932,10 +8128,18 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
               ${GENRE_DISPLAY_MODES.map((mode) => `<option value="${mode.value}" ${preferences.genreDisplay === mode.value ? 'selected' : ''}>${esc(mode.label)}</option>`).join('')}
             </select>
           </label>
+          <label class="preference-toggle">
+            <input type="checkbox" id="pref-genre-lookup" ${preferences.genreLookup ? 'checked' : ''} />
+            <span>Look up missing genres online (Deezer and MusicBrainz; only artist and title are sent)</span>
+          </label>
           <div class="genre-legend" aria-label="Genre colours">
-            ${GENRE_FAMILIES.map((family) => `<div class="genre-legend-family"><strong>${esc(family.label)}</strong>${family.genres.map((genre) => `<button type="button" class="genre-legend-swatch" data-genre-legend="${esc(genre.name)}" title="Show ${esc(genre.name)} tracks"><i style="background:${genre.color}"></i>${esc(genre.name)}</button>`).join('')}</div>`).join('')}
+            ${GENRE_FAMILIES.map((family) => `<div class="genre-legend-family"><strong>${esc(family.label)}</strong>${family.genres.map((genre) => {
+              const color = preferences.genreColors[genre.name] ?? genre.color;
+              return `<div class="genre-legend-swatch"><input type="color" value="${esc(color)}" data-genre-color="${esc(genre.name)}" aria-label="Colour for ${esc(genre.name)}" /><button type="button" data-genre-legend="${esc(genre.name)}" title="Show only ${esc(genre.name)} tracks">${esc(genre.name)}</button></div>`;
+            }).join('')}</div>`).join('')}
           </div>
-          <div class="scan-preflight subtle">Genres come from each file's genre tag. Tracks scanned before this version get their genre on the next scan, without re-analysing audio. Right-click a track to set its genre by hand.</div>
+          <div class="buttons"><button type="button" class="btn secondary" id="genre-colors-reset" ${Object.keys(preferences.genreColors).length ? '' : 'disabled'}>Reset colours</button></div>
+          <div class="scan-preflight subtle">Genres come from your own setting first, then the file's genre tag, then the online lookup, and are always shown in English. Click a colour to change it, or a name to show only that genre. Right-click a track to set its genre by hand.</div>
         </section>`;
     }
 
@@ -7947,10 +8151,20 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         savePreferences();
         applyTheme(preferences.theme);
       } else if (target.id === 'pref-genre-display') {
-        preferences.genreDisplay = parseGenreDisplayMode(target.value);
+        setGenreDisplay(parseGenreDisplayMode(target.value));
+      } else if (target.id === 'pref-genre-lookup') {
+        preferences.genreLookup = (target as unknown as HTMLInputElement).checked;
         savePreferences();
+        if (preferences.genreLookup) void maybeStartGenreLookup(true);
+        renderGenreLookupStatus();
         renderList(tracks);
+      } else if (target.dataset.genreColor) {
+        setGenreColor(target.dataset.genreColor, target.value);
       }
+    });
+    libraryPanel.addEventListener('input', (event) => {
+      const target = event.target as HTMLInputElement | null;
+      if (target?.dataset.genreColor) setGenreColor(target.dataset.genreColor, target.value, { live: true });
     });
     detailEl.addEventListener('click', (event) => {
       const chip = (event.target as HTMLElement).closest<HTMLElement>('[data-genre-chip]');
@@ -7959,6 +8173,19 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       showToast(`Showing ${chip.dataset.genreChip} tracks.`, 'info');
     });
     libraryPanel.addEventListener('click', (event) => {
+      if ((event.target as HTMLElement).closest('#genre-colors-reset')) {
+        preferences.genreColors = {};
+        savePreferences();
+        setGenreColorOverrides(preferences.genreColors);
+        genreColorsSignature = '';
+        renderList(tracks);
+        renderFilterBar(true);
+        libraryPanel.querySelectorAll<HTMLInputElement>('[data-genre-color]').forEach((input) => {
+          input.value = defaultGenreColor(input.dataset.genreColor ?? '') ?? input.value;
+        });
+        (document.getElementById('genre-colors-reset') as HTMLButtonElement | null)?.setAttribute('disabled', '');
+        return;
+      }
       const swatch = (event.target as HTMLElement).closest<HTMLElement>('[data-genre-legend]');
       if (!swatch) return;
       openPanel('track');
@@ -8029,6 +8256,27 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     }
 
     // ── Track detail ──────────────────────────────────────────────────────────
+    // Listeners the detail pane adds to #local-audio belong to one render. The
+    // element is reused across renders of the same track, so each render first
+    // drops the previous render's listeners (otherwise "ended" would advance
+    // several tracks and waveform handlers would pile up).
+    const audioListenerScopes = new WeakMap<HTMLAudioElement, AbortController>();
+    const scopedAudioElements = new WeakSet<HTMLAudioElement>();
+
+    function beginAudioListenerScope(audio: HTMLAudioElement) {
+      audioListenerScopes.get(audio)?.abort();
+      audioListenerScopes.set(audio, new AbortController());
+      if (scopedAudioElements.has(audio)) return;
+      scopedAudioElements.add(audio);
+      const addListener = audio.addEventListener.bind(audio);
+      audio.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
+        const base: AddEventListenerOptions = typeof options === 'boolean' ? { capture: options } : { ...(options ?? {}) };
+        const scope = audioListenerScopes.get(audio);
+        if (scope && !base.signal) base.signal = scope.signal;
+        if (listener) addListener(type, listener, base);
+      }) as typeof audio.addEventListener;
+    }
+
     function renderDetail(payload: Record<string, unknown>) {
       const track = payload.track as Record<string, unknown>;
       const otherTracks = relatedArtistTracks(track);
@@ -8194,7 +8442,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
               <span>${formatBitrate(track.bitrate)}</span>
             </div>
             <div class="chips">
-              ${trackGenreLabel(track) ? `<button type="button" class="chip nav-chip genre-chip" data-genre-chip="${esc(trackGenreInfo(track)?.genre ?? trackGenreLabel(track))}" style="${trackGenreInfo(track) ? `--g:${trackGenreInfo(track)?.color}` : ''}" title="Show all ${esc(trackGenreLabel(track))} tracks">${esc(trackGenreLabel(track))}</button>` : ''}
+              ${trackGenreLabel(track) ? `<button type="button" class="chip nav-chip genre-chip" data-genre-chip="${esc(trackGenreInfo(track)?.genre ?? trackGenreLabel(track))}" style="${trackGenreInfo(track) ? genreColorStyle(trackGenreInfo(track)!.color) : ''}" title="Show all ${esc(trackGenreLabel(track))} tracks">${esc(trackGenreLabel(track))}</button>` : ''}
               ${albumNameFor(track) ? `<button type="button" class="chip nav-chip" data-nav-kind="album" data-nav-value="${esc(albumNameFor(track))}" data-nav-artist="${esc(track.artist ?? '')}">${esc(albumNameFor(track))}</button>` : ''}
               ${trackSourcesMarkup(track)}
               ${track.album_art_url ? '<span class="chip success" id="detail-album-art-chip">Album art</span>' : '<span class="chip subtle" id="detail-album-art-chip">No album art</span>'}
@@ -8363,6 +8611,20 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           </section>
         </div>
       `;
+
+      // Keep the element that is already playing this track instead of the
+      // fresh one from the markup. Moving it back into the document in the same
+      // task means it never pauses, so selecting a track (which starts playback
+      // before the detail pane renders) no longer hands off between two
+      // elements, which was heard as a small skip.
+      const freshAudioEl = detailEl.querySelector<HTMLAudioElement>('#local-audio');
+      const reusedAudio = Boolean(previousAudioEl && previousAudioMatches && freshAudioEl && freshAudioEl !== previousAudioEl);
+      if (reusedAudio && previousAudioEl && freshAudioEl) {
+        previousAudioEl.dataset.probeUrl = freshAudioEl.dataset.probeUrl ?? previousAudioEl.dataset.probeUrl ?? '';
+        freshAudioEl.replaceWith(previousAudioEl);
+      }
+      const scopedAudioEl = document.getElementById('local-audio') as HTMLAudioElement | null;
+      if (scopedAudioEl) beginAudioListenerScope(scopedAudioEl);
 
       attachBpmEdit(trackId);
       bindLibraryNavLinks(detailEl);
@@ -8547,7 +8809,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         nowPlayingTrackId = trackId;
         localAudio.muted = audioMuted;
         updateNowPlayingBar(localAudio);
-        const resumeState = loadResumeState();
+        // A reused element is already at the right position.
+        const resumeState = reusedAudio ? {} : loadResumeState();
         let resumeApplied = false;
         localAudio.addEventListener('loadedmetadata', () => {
           if (!resumeApplied && resumeState.time > 0) {
@@ -10970,7 +11233,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       if (query) params.set('query', query);
       if (bpmMinEl.value) params.set('bpm_min', bpmMinEl.value);
       if (bpmMaxEl.value) params.set('bpm_max', bpmMaxEl.value);
-      if (keyFilterEl.value) params.set('key', keyFilterEl.value);
+      // The key filter is applied client-side (matchesKeyFilter), which also
+      // understands Camelot "8A+" (compatible keys) and musical notation.
       const res = await fetch(`/api/tracks?${params.toString()}`);
       const response = await res.json().catch(() => null) as Record<string, unknown> | null;
       if (!res.ok) {
@@ -11001,6 +11265,19 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         : [];
       if (!missingEnv.length && warningBanner.textContent?.includes('Missing setup:')) {
         warningBanner.style.display = 'none';
+      }
+      if (response.genre_backfill_running === true) {
+        // Genres are being read from file tags; reload once they are stored.
+        if (genreBackfillReloadTimer) clearTimeout(genreBackfillReloadTimer);
+        genreBackfillReloadTimer = setTimeout(() => {
+          genreBackfillReloadTimer = null;
+          void loadTracks(searchEl.value.trim());
+        }, 4000);
+      }
+      if (preferences.genreLookup && !genreLookupActive() && Date.now() - genreLookupCheckedAt > 60_000
+        && tracks.some((track) => track.genre_lookup == null && !trackGenreLabel(track))) {
+        genreLookupCheckedAt = Date.now();
+        void maybeStartGenreLookup(true);
       }
       renderList(tracks);
       renderBulkToolbar();
@@ -11150,7 +11427,19 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           restoredAudio.muted = audioSnapshot.muted;
           restoredAudio.volume = audioSnapshot.volume;
           restoredAudio.playbackRate = audioSnapshot.playbackRate;
+          const sameElement = existingAudio === restoredAudio;
           const restorePlayback = async () => {
+            // The pane kept the playing element: nothing to hand off or seek.
+            if (sameElement) {
+              if ((autoPlay || audioSnapshot!.wasPlaying) && restoredAudio.paused) {
+                try { await restoredAudio.play(); restoredPlayback = true; } catch { /* keep current state */ }
+              } else {
+                restoredPlayback = !restoredAudio.paused;
+              }
+              syncMuteButton(restoredAudio);
+              updateNowPlayingBar(restoredAudio);
+              return;
+            }
             try {
               // Hand off at the replaced element's live position so the pane
               // swap is inaudible; fall back to the request-time snapshot if
@@ -11659,6 +11948,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       try {
         preferences = parsePreferences(localStorage.getItem(preferencesKey));
         applyTheme(preferences.theme);
+        setGenreColorOverrides(preferences.genreColors);
         try {
           const savedFavs = localStorage.getItem(gdriveFavoritesKey);
           if (savedFavs) favoritedGoogleDriveFolders = JSON.parse(savedFavs) as Array<{ id: string; name: string }>;

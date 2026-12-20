@@ -2936,60 +2936,140 @@ body[data-list-density="compact"] .row span {
   left: 0;
   top: 0;
   bottom: 0;
-  width: 4px;
+  width: 6px;
   background: var(--g);
   pointer-events: none;
 }
 .row.genre-tinted.active::before { left: 4px; }
-.row.genre-tinted:not(.active):not(:hover) { background: color-mix(in srgb, var(--g) 11%, transparent); }
-.row.genre-tinted.genre-fill:not(.active):not(:hover) { background: color-mix(in srgb, var(--g) 24%, transparent); }
-.row.genre-tinted:hover:not(.active) { background: color-mix(in srgb, var(--g) 18%, rgba(255, 108, 0, 0.05)); }
-.genre-pill {
+/* Stripe + tint: a clear wash of the genre colour that fades across the row,
+   so blocks of one genre read at a glance while text stays legible. */
+.row.genre-tinted:not(.active):not(:hover) {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--g) 30%, transparent) 0%, color-mix(in srgb, var(--g) 12%, transparent) 55%, color-mix(in srgb, var(--g) 7%, transparent) 100%);
+}
+.row.genre-tinted.genre-fill:not(.active):not(:hover) { background: color-mix(in srgb, var(--g) 32%, transparent); }
+.row.genre-tinted:hover:not(.active) { background: color-mix(in srgb, var(--g) 36%, transparent); }
+:root[data-theme="light"] .row.genre-tinted:not(.active):not(:hover) {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--g) 34%, transparent) 0%, color-mix(in srgb, var(--g) 16%, transparent) 55%, color-mix(in srgb, var(--g) 10%, transparent) 100%);
+}
+:root[data-theme="light"] .row.genre-tinted.genre-fill:not(.active):not(:hover) { background: color-mix(in srgb, var(--g) 38%, transparent); }
+.genre-pill,
+.row span.genre-pill {
   display: inline-flex;
   align-items: center;
   max-width: 14em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
   font-size: 10.5px;
-  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.35;
   vertical-align: 1px;
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--g) 65%, transparent);
-  background: color-mix(in srgb, var(--g) 26%, transparent);
+  color: var(--gt, #111);
+  background: var(--g);
+  border: 1px solid transparent;
 }
-.genre-pill.uncoloured { border: 1px dashed var(--line2); background: none; color: var(--muted); }
-.row.active .genre-pill { color: var(--active-strong); }
+.genre-pill.uncoloured,
+.row span.genre-pill.uncoloured { border: 1px solid var(--line2); background: rgba(var(--fg-rgb), 0.06); color: var(--text); font-weight: 600; }
+.genre-pill.missing,
+.row span.genre-pill.missing { border: 1px dashed var(--line2); background: none; color: var(--muted); font-weight: 500; }
+.genre-pill.missing.pending { animation: genre-pending 1.6s ease-in-out infinite alternate; }
+@keyframes genre-pending { from { opacity: 0.45; } to { opacity: 1; } }
+.row.active span.genre-pill:not(.missing):not(.uncoloured) { color: var(--gt, #111); }
+.row.active span.genre-pill.uncoloured { color: var(--text); }
+.row span.genre-pill { margin-right: 2px; vertical-align: 0; }
 .chip.genre-chip[style*="--g"] {
-  border-color: color-mix(in srgb, var(--g) 65%, transparent);
-  background: color-mix(in srgb, var(--g) 22%, transparent);
-  color: var(--text);
+  border-color: transparent;
+  background: var(--g);
+  color: var(--gt, #111);
+  font-weight: 700;
 }
-.genre-legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px 14px; margin: 10px 0; }
-.genre-legend-family { display: grid; gap: 2px; align-content: start; }
+.genre-legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 16px; margin: 10px 0; }
+.genre-legend-family { display: grid; gap: 3px; align-content: start; }
 .genre-legend-family strong { font-size: 11px; color: var(--muted); font-weight: 600; margin-bottom: 2px; }
-.genre-legend-swatch {
-  display: flex; align-items: center; gap: 8px;
+.genre-legend-swatch { display: flex; align-items: center; gap: 8px; }
+.genre-legend-swatch input[type="color"] {
+  width: 28px; height: 18px; padding: 0; flex: none;
+  border: 1px solid var(--line2); border-radius: 4px; background: none; cursor: pointer;
+}
+.genre-legend-swatch input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+.genre-legend-swatch input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 3px; }
+.genre-legend-swatch button {
   background: none; border: 0; color: var(--text);
   font: inherit; font-size: 12px; text-align: left;
-  padding: 3px 4px; border-radius: 6px; cursor: pointer;
+  padding: 2px 4px; border-radius: 6px; cursor: pointer;
 }
-.genre-legend-swatch:hover, .genre-legend-swatch:focus-visible { background: rgba(var(--fg-rgb), 0.05); outline: none; }
-.genre-legend-swatch i { width: 22px; height: 12px; border-radius: 3px; flex: none; }
+.genre-legend-swatch button:hover, .genre-legend-swatch button:focus-visible { background: rgba(var(--fg-rgb), 0.06); outline: none; }
+.preference-toggle { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text); margin: 8px 0; cursor: pointer; }
+.preference-toggle input { margin-top: 2px; }
+
+/* Genre toggles in the filter bar */
+.genre-toggle-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  max-height: 96px;
+  overflow-y: auto;
+}
+.genre-toggle-strip[hidden] { display: none; }
+.genre-toggle-label { font-size: 11px; color: var(--muted); margin-right: 2px; }
+.genre-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g, var(--line2)) 70%, transparent);
+  background: color-mix(in srgb, var(--g, transparent) 14%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.genre-toggle i { width: 9px; height: 9px; border-radius: 50%; background: var(--g, var(--muted)); flex: none; }
+.genre-toggle.plain i, .genre-toggle.missing i { background: none; border: 1px dashed var(--muted); }
+.genre-toggle.missing { border-style: dashed; color: var(--muted); }
+.genre-toggle-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.genre-toggle:hover { background: color-mix(in srgb, var(--g, var(--muted)) 26%, transparent); }
+.genre-toggle.on { background: var(--g, var(--text)); color: var(--gt, var(--bg)); border-color: transparent; font-weight: 700; }
+.genre-toggle.on .genre-toggle-count { color: inherit; opacity: 0.75; }
+.genre-toggle.on i { background: var(--gt, var(--bg)); border: 0; }
+.genre-toggle.missing.on { background: var(--text); color: var(--bg); }
+.genre-toggle.clear { border-style: dashed; background: none; color: var(--muted); }
+.chip.genre-markings-toggle:not(.active) { opacity: 0.75; }
+
+/* Online genre lookup progress, next to the scan status */
+.genre-lookup-status {
+  position: relative;
+  overflow: hidden;
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.genre-lookup-status[hidden] { display: none; }
+.genre-lookup-status[data-state="running"]::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--progress, 0%);
+  background: rgba(255, 138, 31, 0.18);
+  transition: width 0.4s ease;
+  pointer-events: none;
+}
+.genre-lookup-status[data-state="running"], .genre-lookup-status[data-state="waiting"] { color: var(--text); }
+.genre-lookup-status[data-state="done"] { color: var(--text); border-color: rgba(47, 191, 85, 0.5); }
+.genre-lookup-status[data-state="error"] { border-style: dashed; }
 .appearance-card .preference-field select { min-width: 200px; }
 
-/* ── Filter bar: genre select, saved filters, key wheel button ─────────── */
-.genre-filter-select select {
-  background: var(--panel2);
-  color: var(--text);
-  border: 1px solid var(--line2);
-  border-radius: 999px;
-  padding: 6px 10px;
-  font-size: 11px;
-  max-width: 200px;
-}
+/* ── Filter bar: saved filters, key wheel button ─────────── */
 .saved-filter-chip {
   display: inline-flex;
   align-items: stretch;

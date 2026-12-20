@@ -93,9 +93,29 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
+// Packaged builds ship only the Next.js standalone output (its own trimmed
+// node_modules); the full top-level node_modules is left out to keep the app
+// small, so fall back to the standalone copy of @next/env.
+// The loading and error screens are data: URLs holding a whole HTML page
+// (the error page even embeds recent log lines), so logging them verbatim
+// made single log lines megabytes long and fed back into the error page.
+function logUrl(url) {
+  const text = String(url ?? '');
+  if (text.startsWith('data:')) return `data:(${text.length} chars)`;
+  return text.length > 300 ? `${text.slice(0, 300)}…` : text;
+}
+
+function requireNextEnv() {
+  try {
+    return require('@next/env');
+  } catch {
+    return require(path.join(APP_ROOT, '.next', 'standalone', 'node_modules', '@next', 'env'));
+  }
+}
+
 function loadManagedProjectEnv() {
   try {
-    const { loadEnvConfig } = require('@next/env');
+    const { loadEnvConfig } = requireNextEnv();
     const candidateDirs = [
       process.cwd(),
       APP_ROOT,
@@ -553,17 +573,30 @@ function logCloudOauthEnvDiagnostics() {
   );
 }
 
-function findAvailablePort(preferredPort) {
+function tryListenPort(port) {
   return new Promise((resolve, reject) => {
     const server = nodeNet.createServer();
     server.unref();
     server.on('error', reject);
-    server.listen({ host: DEFAULT_HOST, port: preferredPort }, () => {
+    server.listen({ host: DEFAULT_HOST, port }, () => {
       const address = server.address();
-      const port = typeof address === 'object' && address ? address.port : preferredPort;
-      server.close(() => resolve(port));
+      const bound = typeof address === 'object' && address ? address.port : port;
+      server.close(() => resolve(bound));
     });
   });
+}
+
+// Prefer `preferredPort` and the next few ports; when all are taken (e.g. by
+// another DJ Assist flavour or an unrelated dev server) let the OS pick one.
+async function findAvailablePort(preferredPort) {
+  for (let offset = 0; offset < 10; offset += 1) {
+    try {
+      return await tryListenPort(preferredPort + offset);
+    } catch (error) {
+      if (!error || (error.code !== 'EADDRINUSE' && error.code !== 'EACCES')) throw error;
+    }
+  }
+  return tryListenPort(0);
 }
 
 function backendLogPaths() {
@@ -733,7 +766,7 @@ async function ensureManagedServer() {
     const nextPort = await findAvailablePort(Number(port) + 1);
     port = String(nextPort);
     rootUrl = `http://${host}:${port}`;
-    appendMainLog(`Port ${DEFAULT_PORT} was already occupied; starting managed backend on ${rootUrl} instead of reusing an existing server.`);
+    appendMainLog(`Port ${DEFAULT_PORT} answered as an existing server; starting managed backend on ${rootUrl} instead of reusing an existing server.`);
   }
 
   const useStandalone = mode === 'start' && hasStandaloneServer();
@@ -962,7 +995,7 @@ function createMainWindow(options = {}) {
   mainWindow = win;
 
   win.webContents.on('did-fail-load', (_event, code, description, validatedURL, isMainFrame) => {
-    appendMainLog(`did-fail-load code=${code} description=${description} url=${validatedURL} mainFrame=${isMainFrame}`);
+    appendMainLog(`did-fail-load code=${code} description=${description} url=${logUrl(validatedURL)} mainFrame=${isMainFrame}`);
     if (isMainFrame) {
       showDiagnosticWindow('DJ Assist could not load', 'The desktop window failed to load the app content.', `${description} (${code})\n${validatedURL}`);
     }
@@ -974,7 +1007,7 @@ function createMainWindow(options = {}) {
     appendMainLog('dom-ready');
   });
   win.webContents.on('did-finish-load', () => {
-    appendMainLog(`did-finish-load url=${win.webContents.getURL()}`);
+    appendMainLog(`did-finish-load url=${logUrl(win.webContents.getURL())}`);
   });
   win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
     appendMainLog(`renderer-console level=${level} source=${sourceId}:${line} message=${message}`);

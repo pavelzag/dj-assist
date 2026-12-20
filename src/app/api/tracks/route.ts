@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { aggregateTracks, getAllTrackRows, getDatabasePath, searchTrackRows, serializeTrackGroup } from '@/lib/db';
 import { googleFeaturesEnabled } from '@/lib/app-flavor';
 import { isCloudTrackPath } from '@/lib/cloud-source';
+import { ensureGenreBackfill } from '@/lib/genre-backfill';
 
 export const runtime = 'nodejs';
 
@@ -85,7 +86,11 @@ export async function GET(request: NextRequest) {
       spotify_connection: { enabled: spotifyEnabled, ...spotifyConn },
     };
 
-    return NextResponse.json({ tracks: payload, debug });
+    // Older libraries have no genres stored; fill them from file tags in the
+    // background and let the client reload while that runs.
+    const genreBackfillRunning = ensureGenreBackfill();
+
+    return NextResponse.json({ tracks: payload, debug, genre_backfill_running: genreBackfillRunning });
   } catch (error) {
     return NextResponse.json(
       {

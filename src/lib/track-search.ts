@@ -150,18 +150,23 @@ export function matchesKeyFilter(trackKey: unknown, filterValue: string): boolea
   return normalize(trackKey).includes(normalize(raw));
 }
 
-/** Genre filter: matches the normalised genre, its family, or the raw tag text. */
+/**
+ * Genre filter: matches the English genre, its family, or (for genres the
+ * palette doesn't know) the label text. A comma-separated value
+ * ("Electro,Dance") matches any of its genres; "none" matches tracks with no
+ * genre at all.
+ */
 export function matchesGenreFilter(track: Record<string, unknown>, filterValue: string): boolean {
-  const wanted = normalize(filterValue);
-  if (!wanted) return true;
-  const effective = typeof track.effective_genre === 'string' && track.effective_genre
-    ? track.effective_genre
-    : effectiveGenre(track as { genre?: unknown; genre_override?: unknown });
-  if (normalize(effective) === wanted) return true;
+  const wanted = String(filterValue ?? '').split(',').map((part) => normalize(part)).filter(Boolean);
+  if (!wanted.length) return true;
+  const effective = effectiveGenre(track as { genre?: unknown; genre_override?: unknown; genre_lookup?: unknown });
   const info = genreInfo(effective);
-  if (info && (normalize(info.family) === wanted || normalize(info.familyLabel) === wanted)) return true;
-  if (wanted === 'none' || wanted === 'missing') return !effective && !normalize(track.genre_override) && !normalize(track.genre);
-  return normalize(track.genre_override).includes(wanted) || normalize(track.genre).includes(wanted);
+  return wanted.some((value) => {
+    if (value === 'none' || value === 'missing') return !effective;
+    if (!effective) return false;
+    if (normalize(effective) === value) return true;
+    return Boolean(info && (normalize(info.family) === value || normalize(info.familyLabel) === value));
+  });
 }
 
 function hasTextMatch(haystacks: string[], terms: string[]): boolean {

@@ -85,6 +85,7 @@ class Track(Base):
     file_size = Column(Integer)
     file_mtime = Column(Float)
     genre = Column(String)
+    genre_lookup = Column(String)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     set_tracks = relationship("SetTrack", back_populates="track")
@@ -270,6 +271,7 @@ class Database:
             "file_size": "INTEGER",
             "file_mtime": "FLOAT",
             "genre": "VARCHAR",
+            "genre_lookup": "VARCHAR",
         }
 
         with self.engine.begin() as conn:
