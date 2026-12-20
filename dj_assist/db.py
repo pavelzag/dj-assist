@@ -84,6 +84,7 @@ class Track(Base):
     file_hash = Column(String)
     file_size = Column(Integer)
     file_mtime = Column(Float)
+    genre = Column(String)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     set_tracks = relationship("SetTrack", back_populates="track")
@@ -268,6 +269,7 @@ class Database:
             "analysis_debug": "TEXT",
             "file_size": "INTEGER",
             "file_mtime": "FLOAT",
+            "genre": "VARCHAR",
         }
 
         with self.engine.begin() as conn:

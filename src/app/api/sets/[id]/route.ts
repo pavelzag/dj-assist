@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSetById, deleteSet, syncSetsFromServer } from '@/lib/db';
+import { getSetById, deleteSet, syncSetsFromServer, serializeTrack, type Track } from '@/lib/db';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -14,7 +14,14 @@ export async function GET(
   const set = await getSetById(setId);
   if (!set) return NextResponse.json({ error: 'not found' }, { status: 404 });
   syncSetsFromServer().catch(() => {});
-  return NextResponse.json({ set });
+  // Serialize so the playlist view gets effective BPM/key/genre like the
+  // songs pane does, keeping the playlist-entry fields alongside.
+  const tracks = set.tracks.map((track) => ({
+    ...serializeTrack(track as Track, { includeEmbeddedArtwork: false }),
+    position: track.position,
+    client_entry_id: track.client_entry_id,
+  }));
+  return NextResponse.json({ set: { ...set, tracks } });
 }
 
 export async function DELETE(

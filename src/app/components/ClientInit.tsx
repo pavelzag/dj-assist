@@ -2,8 +2,17 @@
 
 import { useEffect } from 'react';
 import type { PlatformAdapter } from './platform';
-import { matchesTrackSearchQuery } from '@/lib/track-search';
+import { matchesGenreFilter, matchesKeyFilter, matchesTrackSearchQuery } from '@/lib/track-search';
 import { appFlavor as resolveAppFlavor } from '@/lib/app-flavor';
+import { compatibleKeys, toCamelot } from '@/lib/camelot';
+import { GENRE_FAMILIES, KNOWN_GENRES } from '@/lib/genres';
+import { GENRE_DISPLAY_MODES, applyGenreRowStyle, genrePillMarkup, parseGenreDisplayMode, trackGenreInfo, trackGenreLabel, type GenreDisplayMode } from './features/genre-ui';
+import { flowBpm, flowKey, mountSetFlowChart, pickBridgeTrack, summarizeFlow, transitionBadgeMarkup } from './features/set-flow';
+import { closeCamelotWheel, isCamelotWheelOpen, openCamelotWheel } from './features/camelot-wheel';
+import { closeContextMenu, isContextMenuOpen, openContextMenu, type MenuItem } from './features/context-menu';
+import { applyTheme, parseThemePreference, type ThemePreference } from './features/theme';
+import { describeFilter, isEmptyFilter, loadSavedFilters, newFilterId, storeSavedFilters, type SavedFilter } from './features/saved-filters';
+import { currentPreviewTrackId, onPreviewChange, stopPreview, togglePreview } from './features/quick-preview';
 
 export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
   useEffect(() => {
@@ -189,6 +198,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       listShowLength: boolean;
       listShowRecent: boolean;
       listShowSourcePath: boolean;
+      genreDisplay: GenreDisplayMode;
+      theme: ThemePreference;
     };
     const defaultPreferences: Preferences = {
       autoplayOnSelect: true,
@@ -205,6 +216,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       listShowLength: true,
       listShowRecent: true,
       listShowSourcePath: true,
+      genreDisplay: 'stripe',
+      theme: 'system',
     };
     let activeTrackId: number | null = null;
     let activeScanJobId: string | null = null;
@@ -416,6 +429,10 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     let selectionFlashTrackId: number | null = null;
     let selectionFlashTimer: ReturnType<typeof setTimeout> | null = null;
     let preferences: Preferences = { ...defaultPreferences };
+    let activeGenreFilter = '';
+    let savedFilters: SavedFilter[] = loadSavedFilters();
+    let savingFilterDraft = false;
+    const setReorderUndo = new Map<number, string[]>();
 
     // ── Utilities ─────────────────────────────────────────────────────────────
     function esc(value: unknown): string {
@@ -466,6 +483,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           listShowLength: parsed.listShowLength !== false,
           listShowRecent: parsed.listShowRecent !== false,
           listShowSourcePath: parsed.listShowSourcePath !== false,
+          genreDisplay: parseGenreDisplayMode(parsed.genreDisplay),
+          theme: parseThemePreference(parsed.theme),
         };
       } catch {
         return { ...defaultPreferences };
@@ -647,6 +666,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         showPendingGoogleDriveImportsEl?.checked ||
         hideUnknownArtistsEl.checked ||
         activeQuickFilter ||
+        activeGenreFilter ||
         activeArtistScope ||
         activeAlbumScope,
       );
@@ -661,8 +681,10 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       if (showPendingGoogleDriveImportsEl) showPendingGoogleDriveImportsEl.checked = false;
       hideUnknownArtistsEl.checked = false;
       activeQuickFilter = '';
+      activeGenreFilter = '';
       activeArtistScope = '';
       activeAlbumScope = '';
+      syncKeyWheelButton();
       renderQuickFilters();
       renderBrowseScope();
       void loadTracks();
@@ -4159,6 +4181,11 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
 
     function renderCommandPalette(query = '') {
       if (!commandPaletteList) return;
+      if (!setsLoaded) {
+        void loadSets().then(() => {
+          if (commandPaletteModal?.classList.contains('open') && setsLoaded) renderCommandPalette(commandPaletteInput?.value ?? '');
+        }).catch(() => undefined);
+      }
       const normalized = normalizeText(query);
       const bpmQuery = (() => {
         const trimmed = String(query ?? '').trim().toLowerCase();
@@ -4207,6 +4234,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       if (isDebugFlavor) {
         commands.splice(8, 0, { label: 'Open Activity', meta: 'Panel', run: () => openPanel('activity') });
       }
+      commands.push(...paletteFeatureCommands());
       const trackResults = tracks
         .filter((track) => {
           const matchesText = !normalized || normalizeText(`${track.artist ?? ''} ${track.title ?? ''} ${albumNameFor(track)}`).includes(normalized);
@@ -4288,6 +4316,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
 
     function trackSubtitleParts(track: Record<string, unknown>): string[] {
       const parts: string[] = [];
+      const genrePill = genrePillMarkup(track, preferences.genreDisplay);
+      if (genrePill) parts.push(genrePill);
       if (preferences.listShowAlbum && albumNameFor(track)) {
         parts.push(`<button type="button" class="nav-link inline subtle" data-nav-kind="album" data-nav-value="${esc(albumNameFor(track))}" data-nav-artist="${esc(track.artist ?? '')}">${esc(albumNameFor(track))}</button>`);
       }
@@ -4444,6 +4474,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         quickFilterNewBtn.textContent = recentNewTrackIds.size ? `New (${recentNewTrackIds.size})` : 'New';
         quickFilterNewBtn.disabled = recentNewTrackIds.size === 0;
       }
+      renderFilterBar();
     }
 
     function setActiveQuickFilter(filter: string) {
@@ -4468,11 +4499,9 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       if (bpmMin != null && Number.isFinite(bpmMin) && effectiveBpm < bpmMin) return false;
       if (bpmMax != null && Number.isFinite(bpmMax) && effectiveBpm > bpmMax) return false;
 
-      const normalizedKeyFilter = normalizeText(keyFilterEl.value);
-      if (normalizedKeyFilter) {
-        const normalizedTrackKey = normalizeText(track.effective_key ?? '');
-        if (!normalizedTrackKey.includes(normalizedKeyFilter)) return false;
-      }
+      const keyFilterValue = keyFilterEl.value.trim();
+      if (keyFilterValue && !matchesKeyFilter(track.effective_key ?? '', keyFilterValue)) return false;
+      if (activeGenreFilter && !matchesGenreFilter(track, activeGenreFilter)) return false;
 
       if (showOnlyNoBpmEl?.checked && hasBpm(track)) return false;
       if (!showPendingGoogleDriveImportsEl?.checked && isPendingGoogleDriveRecognition(track)) return false;
@@ -5747,6 +5776,12 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       (document.getElementById('edit-meta-album') as HTMLInputElement | null)!.value = String(track.album ?? '');
       (document.getElementById('edit-meta-key') as HTMLInputElement | null)!.value = String(track.key ?? track.effective_key ?? '');
       (document.getElementById('edit-meta-tags') as HTMLInputElement | null)!.value = Array.isArray(track.custom_tags) ? (track.custom_tags as string[]).join(', ') : '';
+      const genreInput = document.getElementById('edit-meta-genre') as HTMLInputElement | null;
+      if (genreInput) {
+        genreInput.value = String(track.genre_override ?? '');
+        genreInput.placeholder = String(track.genre ?? '').trim() ? `File tag: ${String(track.genre)}` : 'No genre tag';
+        genreInput.dataset.original = genreInput.value;
+      }
       (document.getElementById('edit-meta-notes') as HTMLTextAreaElement | null)!.value = String(track.track_notes ?? '');
       openModal(editMetadataModal);
       requestAnimationFrame(() => {
@@ -5777,8 +5812,11 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       const keyInput = document.getElementById('edit-meta-key') as HTMLInputElement | null;
       const tagsInput = document.getElementById('edit-meta-tags') as HTMLInputElement | null;
       const notesInput = document.getElementById('edit-meta-notes') as HTMLTextAreaElement | null;
+      const genreInput = document.getElementById('edit-meta-genre') as HTMLInputElement | null;
+      const genreChanged = Boolean(genreInput) && genreInput!.value.trim() !== String(genreInput!.dataset.original ?? '');
       try {
         const saved = await saveTrackMetadata(activeTrackId, {
+          ...(genreChanged ? { genre_override: genreInput!.value.trim() } : {}),
           artist: artistInput?.value.trim() ?? '',
           title: titleInput?.value.trim() ?? '',
           album: albumInput?.value.trim() ?? '',
@@ -6635,14 +6673,14 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       canvas.width = width;
       canvas.height = height;
       context.clearRect(0, 0, width, height);
-      context.fillStyle = 'rgba(255,255,255,0.04)';
+      context.fillStyle = canvasFg(0.04);
       context.fillRect(0, 0, width, height);
       context.strokeStyle = 'rgba(255,108,0,0.9)';
       context.lineWidth = 1;
 
       const renderFallbackWaveform = (currentTime = audio?.currentTime ?? 0) => {
         context.clearRect(0, 0, width, height);
-        context.fillStyle = 'rgba(255,255,255,0.04)';
+        context.fillStyle = canvasFg(0.04);
         context.fillRect(0, 0, width, height);
         const seed = (trackId % 17) + 7;
         const barCount = Math.max(48, Math.floor(width / 6));
@@ -6656,10 +6694,10 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           const amplitude = 0.18 + (((Math.sin((i + seed) * 0.63) + 1) / 2) * 0.52);
           const barHeight = Math.max(10, amplitude * height * 0.9);
           const y = (height - barHeight) / 2;
-          context.fillStyle = x <= progressX ? 'rgba(255,108,0,0.85)' : 'rgba(255,255,255,0.16)';
+          context.fillStyle = x <= progressX ? 'rgba(255,108,0,0.85)' : canvasFg(0.16);
           context.fillRect(x, y, Math.max(2, width / barCount - 1), barHeight);
         }
-        context.strokeStyle = 'rgba(255,255,255,0.92)';
+        context.strokeStyle = canvasFg(0.92);
         context.lineWidth = 2;
         context.beginPath();
         context.moveTo(progressX, 0);
@@ -6741,12 +6779,12 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         let rafId = 0;
         const renderFrame = (currentTime = audio?.currentTime ?? 0) => {
           context.clearRect(0, 0, width, height);
-          context.fillStyle = 'rgba(255,255,255,0.04)';
+          context.fillStyle = canvasFg(0.04);
           context.fillRect(0, 0, width, height);
           const progressRatio = waveformDuration > 0 ? Math.max(0, Math.min(1, currentTime / waveformDuration)) : 0;
           const progressX = progressRatio * width;
 
-          context.strokeStyle = 'rgba(255,255,255,0.18)';
+          context.strokeStyle = canvasFg(0.18);
           context.lineWidth = 1;
           context.beginPath();
           peaks.forEach((peak, index) => {
@@ -6779,7 +6817,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
             context.stroke();
           }
 
-          context.strokeStyle = 'rgba(255,255,255,0.95)';
+          context.strokeStyle = canvasFg(0.95);
           context.lineWidth = 2;
           context.beginPath();
           context.moveTo(progressX, 0);
@@ -6979,6 +7017,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         key: track.effective_key ?? '',
         duration: track.duration ?? '',
         tags: Array.isArray(track.custom_tags) ? (track.custom_tags as string[]).join('|') : '',
+        genre: `${track.genre ?? ''}|${track.genre_override ?? ''}|${track.effective_genre ?? ''}`,
         art: track.album_art_url ?? '',
         active: Number(track.id) === activeTrackId,
         selected: selectedTrackIds.has(Number(track.id)),
@@ -6993,6 +7032,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           preferences.listShowLength,
           preferences.listShowRecent,
           preferences.listShowSourcePath,
+          preferences.genreDisplay,
         ].join('|'),
       });
     }
@@ -7019,6 +7059,10 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           row.classList.add('dragging');
         });
         row.addEventListener('dragend', () => row.classList.remove('dragging'));
+        row.addEventListener('contextmenu', (event) => {
+          event.preventDefault();
+          openTrackContextMenu(Number(row.dataset.id), event.clientX, event.clientY, row);
+        });
         row.dataset.bound = 'true';
       }
       const checkbox = row.querySelector('.track-select[data-track-id]') as HTMLInputElement | null;
@@ -7076,6 +7120,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       row.dataset.id = String(track.id);
       row.classList.toggle('active', Number(track.id) === activeTrackId);
       row.classList.toggle('flash', Number(track.id) === selectionFlashTrackId);
+      row.classList.toggle('previewing', currentPreviewTrackId() === Number(track.id));
+      applyGenreRowStyle(row, track, preferences.genreDisplay);
       if (row.dataset.signature === signature) return;
       row.dataset.signature = signature;
       row.innerHTML = trackRowMarkup(track);
@@ -7398,6 +7444,527 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       return { setId, name: cleanName };
     }
 
+
+    // ── Track context menu, preview, mixable search, genre override ─────────
+    /** Foreground ink for canvas drawing that follows the light/dark theme. */
+    function canvasFg(alpha: number): string {
+      return document.documentElement.dataset.theme === 'light' ? `rgba(22,28,43,${alpha})` : `rgba(255,255,255,${alpha})`;
+    }
+
+    function trackById(id: number): Record<string, unknown> | null {
+      return tracks.find((track) => Number(track.id) === id) ?? null;
+    }
+
+    function localPathForTrack(track: Record<string, unknown>): string | null {
+      const sources = Array.isArray(track.sources) ? track.sources as Record<string, unknown>[] : [];
+      const local = sources.find((source) => String(source.kind ?? '') === 'local' && String(source.path ?? '').trim());
+      if (local) return String(local.path);
+      const trackPath = String(track.path ?? '').trim();
+      if (!trackPath || isGoogleDriveTrackPath(trackPath) || trackPath.startsWith('dropbox:')) return null;
+      return trackPath;
+    }
+
+    function syncKeyWheelButton() {
+      const button = document.getElementById('key-wheel-btn');
+      if (!button) return;
+      const value = keyFilterEl.value.trim();
+      button.classList.toggle('active', Boolean(value));
+      button.setAttribute('aria-label', value ? `Key filter: ${value}. Open Camelot wheel` : 'Open Camelot wheel key picker');
+    }
+
+    function applyKeyFilter(value: string) {
+      keyFilterEl.value = value;
+      syncKeyWheelButton();
+      renderList(tracks);
+      syncActiveTrackRowHighlight();
+      renderFilterBar();
+    }
+
+    function findMixableTracks(trackId: number) {
+      const track = trackById(trackId);
+      if (!track) return;
+      const key = toCamelot(track.effective_key);
+      const bpm = Number(track.effective_bpm ?? 0);
+      if (!key && !(bpm > 0)) {
+        showToast('This track has no key or BPM yet, so there is nothing to match against.', 'info');
+        return;
+      }
+      keyFilterEl.value = key ? `${key}+` : '';
+      bpmMinEl.value = bpm > 0 ? String(Math.floor(bpm * 0.94)) : '';
+      bpmMaxEl.value = bpm > 0 ? String(Math.ceil(bpm * 1.06)) : '';
+      syncKeyWheelButton();
+      renderList(tracks);
+      syncActiveTrackRowHighlight();
+      renderFilterBar();
+      const parts = [key ? `keys that mix from ${key}` : '', bpm > 0 ? `${bpmMinEl.value}–${bpmMaxEl.value} BPM` : ''].filter(Boolean);
+      showToast(`Showing ${parts.join(', ')}. Press Esc to clear.`, 'info');
+    }
+
+    function syncPreviewRowState() {
+      const previewId = currentPreviewTrackId();
+      listEl.querySelectorAll<HTMLElement>('.row[data-id]').forEach((row) => {
+        row.classList.toggle('previewing', previewId != null && Number(row.dataset.id) === previewId);
+      });
+    }
+    onPreviewChange(() => syncPreviewRowState());
+
+    async function previewTrack(trackId: number) {
+      const track = trackById(trackId);
+      if (!track) return;
+      const ok = await togglePreview({
+        trackId,
+        url: playbackUrlForTrack(track, trackId),
+        duration: Number(track.duration ?? 0) || null,
+        mainAudio: document.getElementById('local-audio') as HTMLAudioElement | null,
+      });
+      if (!ok) showToast('Could not preview this track.', 'error');
+    }
+
+    async function setGenreOverride(ids: number[], genre: string) {
+      let failed = 0;
+      for (const id of ids) {
+        const saved = await saveTrackMetadata(id, { genre_override: genre }, { reloadDetail: false });
+        if (!saved) failed += 1;
+      }
+      if (failed) showToast(`Could not set the genre on ${failed} track${failed === 1 ? '' : 's'}.`, 'error');
+      else showToast(genre ? `Genre set to ${genre}.` : 'Genre reset to the file tag.', 'success');
+      renderFilterBar();
+    }
+
+    async function addTracksToPlaylistFromMenu(ids: number[], setId: number) {
+      let added = 0;
+      for (const id of ids) {
+        try {
+          await addTrackToPlaylist(id, setId);
+          added += 1;
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : 'Could not add track to playlist.', 'error');
+          break;
+        }
+      }
+      if (added) {
+        const set = sets.find((item) => Number(item.id) === setId);
+        showToast(`Added ${added} track${added === 1 ? '' : 's'} to ${String(set?.name ?? 'playlist')}.`, 'success');
+        void loadSets();
+      }
+    }
+
+    function genreSubmenu(ids: number[]): MenuItem[] {
+      const items: MenuItem[] = [{ label: 'Use the file tag', run: () => void setGenreOverride(ids, '') }];
+      for (const family of GENRE_FAMILIES) {
+        items.push({ kind: 'heading', label: family.label });
+        for (const genre of family.genres) {
+          items.push({ label: genre.name, run: () => void setGenreOverride(ids, genre.name) });
+        }
+      }
+      return items;
+    }
+
+    function playlistSubmenu(ids: number[]): MenuItem[] {
+      const items: MenuItem[] = sets.map((set) => ({
+        label: String(set.name ?? 'Playlist'),
+        run: () => void addTracksToPlaylistFromMenu(ids, Number(set.id)),
+      }));
+      if (!setsLoaded) void loadSets();
+      if (items.length) items.push({ kind: 'separator' });
+      items.push({
+        label: 'New playlist…',
+        run: () => {
+          const first = trackById(ids[0]);
+          openCreatePlaylistModal(ids[0], first ? `${String(first.artist ?? 'New')} set` : 'New playlist');
+        },
+        disabled: ids.length !== 1,
+      });
+      return items;
+    }
+
+    function openTrackContextMenu(trackId: number, x: number, y: number, returnFocusTo?: HTMLElement | null) {
+      const track = trackById(trackId);
+      if (!track) return;
+      const multi = selectedTrackIds.has(trackId) && selectedTrackIds.size > 1;
+      if (multi) {
+        const ids = [...selectedTrackIds].filter((id) => Number.isFinite(id));
+        openContextMenu({
+          x,
+          y,
+          returnFocusTo,
+          items: [
+            { kind: 'heading', label: `${ids.length} selected tracks` },
+            { label: 'Add to playlist', submenu: playlistSubmenu(ids) },
+            { label: 'Set genre', submenu: genreSubmenu(ids) },
+            { kind: 'separator' },
+            { label: 'Reanalyze BPM', run: () => void reanalyzeBpmBulk(ids) },
+            { label: 'Reanalyze artwork', run: () => void reanalyzeArtBulk(ids) },
+            { label: 'Clear selection', run: () => { selectedTrackIds.clear(); renderBulkToolbar(); renderList(tracks); } },
+            { kind: 'separator' },
+            { label: `Delete ${ids.length} tracks…`, shortcut: 'D', danger: true, run: () => openDeleteTracksModal(ids, 'bulk') },
+          ],
+        });
+        return;
+      }
+      const localPath = localPathForTrack(track);
+      const previewing = currentPreviewTrackId() === trackId;
+      openContextMenu({
+        x,
+        y,
+        returnFocusTo,
+        items: [
+          { label: 'Play', shortcut: 'Enter', run: () => void selectTrack(String(trackId), true) },
+          { label: previewing ? 'Stop preview' : 'Preview the drop (15s)', shortcut: 'P', run: () => void previewTrack(trackId) },
+          { kind: 'separator' },
+          { label: 'Add to playlist', submenu: playlistSubmenu([trackId]) },
+          { label: 'Find mixable tracks', run: () => findMixableTracks(trackId) },
+          { label: 'Set genre', submenu: genreSubmenu([trackId]) },
+          { label: 'Edit metadata…', shortcut: 'E', run: () => void selectTrack(String(trackId), false).then(() => openEditMetadataModal()) },
+          { kind: 'separator' },
+          { label: 'Reanalyze BPM', run: () => void reanalyzeBpmBulk([trackId]) },
+          { label: 'Reanalyze artwork', run: () => void reanalyzeArtBulk([trackId]) },
+          { label: 'Reveal in Finder', disabled: !localPath, run: () => { if (localPath) void adapter.showItemInFolder(localPath); } },
+          { label: 'Copy file path', shortcut: 'C', run: () => void writeTextToClipboard(String(localPath ?? track.path ?? '')).then(() => showToast('Path copied.', 'success')) },
+          { kind: 'separator' },
+          { label: 'Delete…', shortcut: 'D', danger: true, run: () => openDeleteTracksModal([trackId], 'single') },
+        ],
+      });
+    }
+
+    // ── Command palette additions ────────────────────────────────────────────
+    async function openPlaylistById(setId: number, then?: (head: HTMLElement) => void) {
+      openPanel('sets');
+      const selector = `.set-item-head[data-set-id="${setId}"]`;
+      const started = Date.now();
+      while (Date.now() - started < 4000) {
+        const head = setsPanel.querySelector<HTMLElement>(selector);
+        if (head) {
+          const list = document.getElementById(`set-tracks-${setId}`);
+          if (!list || list.style.display === 'none') head.click();
+          head.scrollIntoView({ block: 'nearest' });
+          then?.(head);
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+      showToast('Could not open that playlist.', 'error');
+    }
+
+    function paletteFeatureCommands(): Array<{ label: string; meta: string; run: () => void }> {
+      const items: Array<{ label: string; meta: string; run: () => void }> = [];
+      const active = activeTrack();
+      if (active) {
+        const activeId = Number(active.id);
+        items.push({ label: 'Find Mixable Tracks', meta: `For ${String(active.title ?? 'selected track')}`, run: () => findMixableTracks(activeId) });
+        items.push({ label: 'Preview Drop', meta: 'Selected track · P', run: () => void previewTrack(activeId) });
+      }
+      items.push({ label: 'Pick Key on Camelot Wheel', meta: 'Filter', run: () => document.getElementById('key-wheel-btn')?.click() });
+      const resolvedTheme = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+      items.push({
+        label: resolvedTheme === 'light' ? 'Switch to Dark Theme' : 'Switch to Light Theme',
+        meta: 'Appearance',
+        run: () => {
+          preferences.theme = resolvedTheme === 'light' ? 'dark' : 'light';
+          savePreferences();
+          applyTheme(preferences.theme);
+          if (currentPanel === 'library') renderLibraryPanel();
+        },
+      });
+      if (!isEmptyFilter(currentFilterSnapshot())) {
+        items.push({ label: 'Save Current Filters', meta: 'Saved filter', run: () => { savingFilterDraft = true; renderFilterBar(true); } });
+      }
+      for (const filter of savedFilters) {
+        items.push({ label: filter.name, meta: 'Saved filter', run: () => applySavedFilter(filter) });
+      }
+      const genreCounts = new Map<string, number>();
+      for (const track of tracks) {
+        const info = trackGenreInfo(track);
+        if (info) genreCounts.set(info.genre, (genreCounts.get(info.genre) ?? 0) + 1);
+      }
+      for (const [genre, count] of [...genreCounts.entries()].sort((a, b) => b[1] - a[1])) {
+        items.push({ label: `Genre: ${genre}`, meta: `Filter · ${count} tracks`, run: () => { openPanel('track'); setGenreFilter(genre); } });
+      }
+      for (const set of sets) {
+        const setId = Number(set.id);
+        const name = String(set.name ?? 'Playlist');
+        items.push({ label: `Playlist: ${name}`, meta: `${Number(set.track_count ?? 0)} tracks · Open`, run: () => void openPlaylistById(setId) });
+        items.push({
+          label: `Export: ${name}`,
+          meta: 'Rekordbox XML, M3U8, text',
+          run: () => void openPlaylistById(setId, (head) => {
+            const rect = head.getBoundingClientRect();
+            openExportMenu(setId, rect.left + 16, rect.bottom, head);
+          }),
+        });
+      }
+      return items;
+    }
+
+    // ── Playlist export ──────────────────────────────────────────────────────
+    function libraryTracksSnapshot(): Record<string, unknown>[] {
+      return tracks;
+    }
+
+    async function exportSet(setId: number, format: 'rekordbox' | 'm3u8' | 'txt') {
+      const response = await fetch(`/api/sets/${setId}/export?format=${format}`, { cache: 'no-store' });
+      const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+      if (!response.ok) {
+        showToast(String(payload.error ?? 'Could not export the playlist.'), 'error');
+        return;
+      }
+      const included = Number(payload.included ?? 0);
+      const skipped = Number(payload.skipped ?? 0);
+      if (!included) {
+        showToast(skipped ? 'Every track in this playlist is cloud-only, and this format needs local files. Try the text tracklist.' : 'This playlist is empty.', 'info');
+        return;
+      }
+      try {
+        const result = await adapter.saveTextFile(String(payload.file_name ?? 'playlist.txt'), String(payload.content ?? ''));
+        if (!result.saved) return;
+        const where = result.path ? ` to ${result.path.split('/').pop()}` : '';
+        const note = skipped ? ` ${skipped} cloud-only track${skipped === 1 ? ' was' : 's were'} left out because this format needs local files.` : '';
+        showToast(`Exported ${included} track${included === 1 ? '' : 's'}${where}.${note}`, 'success');
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not save the export.', 'error');
+      }
+    }
+
+    function openExportMenu(setId: number, x: number, y: number, returnFocusTo?: HTMLElement | null) {
+      openContextMenu({
+        x,
+        y,
+        returnFocusTo,
+        items: [
+          { kind: 'heading', label: 'Export playlist as' },
+          { label: 'Rekordbox XML', run: () => void exportSet(setId, 'rekordbox') },
+          { label: 'M3U8 (Serato, Traktor, VirtualDJ, Engine)', run: () => void exportSet(setId, 'm3u8') },
+          { label: 'Tracklist text', run: () => void exportSet(setId, 'txt') },
+        ],
+      });
+    }
+
+    // ── Filter bar: genre filter + saved smart filters ───────────────────────
+    function currentFilterSnapshot(): Omit<SavedFilter, 'id' | 'name'> {
+      return {
+        search: searchEl.value.trim(),
+        bpmMin: bpmMinEl.value.trim(),
+        bpmMax: bpmMaxEl.value.trim(),
+        key: keyFilterEl.value.trim(),
+        quickFilter: activeQuickFilter,
+        genre: activeGenreFilter,
+      };
+    }
+
+    function filterMatchesSnapshot(filter: SavedFilter): boolean {
+      const now = currentFilterSnapshot();
+      return now.search === filter.search && now.bpmMin === filter.bpmMin && now.bpmMax === filter.bpmMax
+        && now.key === filter.key && now.quickFilter === filter.quickFilter && now.genre === filter.genre;
+    }
+
+    function setGenreFilter(value: string) {
+      activeGenreFilter = value;
+      renderList(tracks);
+      syncActiveTrackRowHighlight();
+      renderFilterBar(true);
+    }
+
+    function applySavedFilter(filter: SavedFilter) {
+      const searchChanged = searchEl.value.trim() !== filter.search;
+      searchEl.value = filter.search;
+      bpmMinEl.value = filter.bpmMin;
+      bpmMaxEl.value = filter.bpmMax;
+      keyFilterEl.value = filter.key;
+      activeQuickFilter = filter.quickFilter;
+      activeGenreFilter = filter.genre;
+      syncKeyWheelButton();
+      renderQuickFilters();
+      if (searchChanged) void loadTracks(filter.search);
+      else renderList(tracks);
+      renderFilterBar(true);
+    }
+
+    function clearAllSongFilters() {
+      searchEl.value = '';
+      bpmMinEl.value = '';
+      bpmMaxEl.value = '';
+      keyFilterEl.value = '';
+      activeQuickFilter = '';
+      activeGenreFilter = '';
+      syncKeyWheelButton();
+      renderQuickFilters();
+      void loadTracks();
+      renderFilterBar(true);
+    }
+
+    function genreFilterOptions(): string {
+      const counts = new Map<string, number>();
+      let untagged = 0;
+      for (const track of tracks) {
+        const info = trackGenreInfo(track);
+        if (info) counts.set(info.genre, (counts.get(info.genre) ?? 0) + 1);
+        else if (!trackGenreLabel(track)) untagged += 1;
+      }
+      const groups = GENRE_FAMILIES.map((family) => {
+        const options = family.genres
+          .filter((genre) => counts.has(genre.name) || activeGenreFilter === genre.name)
+          .map((genre) => `<option value="${esc(genre.name)}" ${activeGenreFilter === genre.name ? 'selected' : ''}>${esc(genre.name)} (${counts.get(genre.name) ?? 0})</option>`)
+          .join('');
+        return options ? `<optgroup label="${esc(family.label)}">${options}</optgroup>` : '';
+      }).join('');
+      return `<option value="">All genres</option>${groups}${untagged ? `<option value="none" ${activeGenreFilter === 'none' ? 'selected' : ''}>No genre (${untagged})</option>` : ''}`;
+    }
+
+    function renderFilterBar(force = false) {
+      if (!quickFilterBarEl) return;
+      // Background refreshes must not close the genre dropdown or wipe a
+      // half-typed filter name; user actions inside the bar pass force.
+      const focused = document.activeElement as HTMLElement | null;
+      if (!force && focused && quickFilterBarEl.contains(focused) && focused.matches('select, input')) return;
+      const snapshot = currentFilterSnapshot();
+      const canSave = !isEmptyFilter(snapshot);
+      const chips = savedFilters.map((filter) => `
+        <span class="saved-filter-chip ${filterMatchesSnapshot(filter) ? 'active' : ''}">
+          <button type="button" class="saved-filter-apply" data-saved-filter="${esc(filter.id)}" title="${esc(describeFilter(filter))}">${esc(filter.name)}</button>
+          <button type="button" class="saved-filter-remove" data-remove-filter="${esc(filter.id)}" aria-label="Delete saved filter ${esc(filter.name)}">×</button>
+        </span>`).join('');
+      const saveControl = savingFilterDraft
+        ? `<span class="saved-filter-draft"><input id="saved-filter-name" maxlength="60" placeholder="${esc(describeFilter(snapshot))}" aria-label="Saved filter name" /><button type="button" class="btn" id="saved-filter-confirm">Save</button><button type="button" class="btn secondary" id="saved-filter-cancel">Cancel</button></span>`
+        : `<button type="button" class="chip nav-chip saved-filter-new" id="saved-filter-new" ${canSave ? '' : 'disabled title="Set a search, BPM, key or genre filter first"'}>+ Save filter</button>`;
+      const anyActive = canSave;
+      quickFilterBarEl.innerHTML = `
+        <label class="genre-filter-select"><span class="visually-hidden">Genre</span><select id="genre-filter" aria-label="Filter by genre">${genreFilterOptions()}</select></label>
+        ${chips}
+        ${saveControl}
+        ${anyActive ? '<button type="button" class="chip nav-chip subtle" id="clear-song-filters">Clear filters</button>' : ''}
+      `;
+      if (savingFilterDraft) requestAnimationFrame(() => document.getElementById('saved-filter-name')?.focus());
+    }
+
+    function commitSavedFilterDraft() {
+      const input = document.getElementById('saved-filter-name') as HTMLInputElement | null;
+      const snapshot = currentFilterSnapshot();
+      const name = (input?.value.trim() || describeFilter(snapshot)).slice(0, 60);
+      savedFilters = [...savedFilters, { id: newFilterId(), name, ...snapshot }];
+      storeSavedFilters(savedFilters);
+      savingFilterDraft = false;
+      renderFilterBar(true);
+      showToast(`Saved filter “${name}”.`, 'success');
+    }
+
+    quickFilterBarEl?.addEventListener('click', (event) => {
+      const target = event.target as HTMLElement;
+      const apply = target.closest<HTMLElement>('[data-saved-filter]');
+      if (apply) {
+        const filter = savedFilters.find((item) => item.id === apply.dataset.savedFilter);
+        if (filter) {
+          if (filterMatchesSnapshot(filter)) clearAllSongFilters();
+          else applySavedFilter(filter);
+        }
+        return;
+      }
+      const remove = target.closest<HTMLElement>('[data-remove-filter]');
+      if (remove) {
+        savedFilters = savedFilters.filter((item) => item.id !== remove.dataset.removeFilter);
+        storeSavedFilters(savedFilters);
+        renderFilterBar(true);
+        return;
+      }
+      if (target.closest('#saved-filter-new')) {
+        savingFilterDraft = true;
+        renderFilterBar(true);
+        return;
+      }
+      if (target.closest('#saved-filter-confirm')) {
+        commitSavedFilterDraft();
+        return;
+      }
+      if (target.closest('#saved-filter-cancel')) {
+        savingFilterDraft = false;
+        renderFilterBar(true);
+        return;
+      }
+      if (target.closest('#clear-song-filters')) clearAllSongFilters();
+    });
+    quickFilterBarEl?.addEventListener('change', (event) => {
+      const target = event.target as HTMLSelectElement;
+      if (target.id === 'genre-filter') setGenreFilter(target.value);
+    });
+    quickFilterBarEl?.addEventListener('keydown', (event) => {
+      const target = event.target as HTMLElement;
+      if (target.id !== 'saved-filter-name') return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commitSavedFilterDraft();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        savingFilterDraft = false;
+        renderFilterBar(true);
+      }
+    });
+
+    document.getElementById('key-wheel-btn')?.addEventListener('click', (event) => {
+      const anchor = event.currentTarget as HTMLElement;
+      if (isCamelotWheelOpen()) {
+        closeCamelotWheel();
+        return;
+      }
+      openCamelotWheel({
+        anchor,
+        selected: keyFilterEl.value.trim().replace(/\+$/, '') || toCamelot(activeTrack()?.effective_key) || null,
+        tracks,
+        onPick: (key) => applyKeyFilter(`${key}+`),
+        onClear: () => applyKeyFilter(''),
+      });
+    });
+
+    function appearanceSettingsMarkup(): string {
+      return `
+        <section class="library-card appearance-card">
+          <div class="scan-log-head"><strong>Appearance</strong></div>
+          <label class="preference-field">
+            <span>Theme</span>
+            <select id="pref-theme">
+              <option value="system" ${preferences.theme === 'system' ? 'selected' : ''}>Match macOS</option>
+              <option value="dark" ${preferences.theme === 'dark' ? 'selected' : ''}>Dark</option>
+              <option value="light" ${preferences.theme === 'light' ? 'selected' : ''}>Light</option>
+            </select>
+          </label>
+          <label class="preference-field">
+            <span>Genre colours in the songs list</span>
+            <select id="pref-genre-display">
+              ${GENRE_DISPLAY_MODES.map((mode) => `<option value="${mode.value}" ${preferences.genreDisplay === mode.value ? 'selected' : ''}>${esc(mode.label)}</option>`).join('')}
+            </select>
+          </label>
+          <div class="genre-legend" aria-label="Genre colours">
+            ${GENRE_FAMILIES.map((family) => `<div class="genre-legend-family"><strong>${esc(family.label)}</strong>${family.genres.map((genre) => `<button type="button" class="genre-legend-swatch" data-genre-legend="${esc(genre.name)}" title="Show ${esc(genre.name)} tracks"><i style="background:${genre.color}"></i>${esc(genre.name)}</button>`).join('')}</div>`).join('')}
+          </div>
+          <div class="scan-preflight subtle">Genres come from each file's genre tag. Tracks scanned before this version get their genre on the next scan, without re-analysing audio. Right-click a track to set its genre by hand.</div>
+        </section>`;
+    }
+
+    libraryPanel.addEventListener('change', (event) => {
+      const target = event.target as HTMLSelectElement | null;
+      if (!target) return;
+      if (target.id === 'pref-theme') {
+        preferences.theme = parseThemePreference(target.value);
+        savePreferences();
+        applyTheme(preferences.theme);
+      } else if (target.id === 'pref-genre-display') {
+        preferences.genreDisplay = parseGenreDisplayMode(target.value);
+        savePreferences();
+        renderList(tracks);
+      }
+    });
+    detailEl.addEventListener('click', (event) => {
+      const chip = (event.target as HTMLElement).closest<HTMLElement>('[data-genre-chip]');
+      if (!chip) return;
+      setGenreFilter(chip.dataset.genreChip ?? '');
+      showToast(`Showing ${chip.dataset.genreChip} tracks.`, 'info');
+    });
+    libraryPanel.addEventListener('click', (event) => {
+      const swatch = (event.target as HTMLElement).closest<HTMLElement>('[data-genre-legend]');
+      if (!swatch) return;
+      openPanel('track');
+      setGenreFilter(swatch.dataset.genreLegend ?? '');
+    });
+
     function openCreatePlaylistModal(trackId: number, suggestedName: string) {
       pendingNewSetTrackId = trackId;
       pendingNewSetSuggestedName = suggestedName.trim() || 'New playlist';
@@ -7583,6 +8150,28 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         `<option value="${s.id}">${esc(s.name)}</option>`
       ).join('');
 
+      // Swapping the pane markup below detaches the current #local-audio
+      // element. A playing media element keeps playing after it is detached
+      // from the document, so leaving it running layers a ghost copy of the
+      // track over the fresh element (the song is heard twice). For an element
+      // already holding this track, record its live position so the resume
+      // logic hands off seamlessly on the fresh element; for anything else,
+      // stop it now because nothing will ever resume it.
+      const previousAudioEl = document.getElementById('local-audio') as HTMLAudioElement | null;
+      const previousAudioMatches = Boolean(
+        previousAudioEl && String(previousAudioEl.dataset.trackId ?? '') === String(trackId),
+      );
+      if (previousAudioEl && previousAudioMatches) {
+        try {
+          sessionStorage.setItem(`dj-assist-resume-${trackId}`, JSON.stringify({
+            time: previousAudioEl.currentTime,
+            paused: previousAudioEl.paused,
+          }));
+        } catch { /* ignore storage failures */ }
+      } else if (previousAudioEl) {
+        try { previousAudioEl.pause(); } catch { /* best-effort */ }
+      }
+
       detailEl.innerHTML = `
         <div class="hero">
           <div class="hero-art" id="detail-hero-art" style="${coverUrl ? `background-image:url('${esc(coverUrl)}')` : ''}"></div>
@@ -7605,6 +8194,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
               <span>${formatBitrate(track.bitrate)}</span>
             </div>
             <div class="chips">
+              ${trackGenreLabel(track) ? `<button type="button" class="chip nav-chip genre-chip" data-genre-chip="${esc(trackGenreInfo(track)?.genre ?? trackGenreLabel(track))}" style="${trackGenreInfo(track) ? `--g:${trackGenreInfo(track)?.color}` : ''}" title="Show all ${esc(trackGenreLabel(track))} tracks">${esc(trackGenreLabel(track))}</button>` : ''}
               ${albumNameFor(track) ? `<button type="button" class="chip nav-chip" data-nav-kind="album" data-nav-value="${esc(albumNameFor(track))}" data-nav-artist="${esc(track.artist ?? '')}">${esc(albumNameFor(track))}</button>` : ''}
               ${trackSourcesMarkup(track)}
               ${track.album_art_url ? '<span class="chip success" id="detail-album-art-chip">Album art</span>' : '<span class="chip subtle" id="detail-album-art-chip">No album art</span>'}
@@ -7968,6 +8558,14 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           localAudio.muted = audioMuted;
           updateNowPlayingBar(localAudio);
         });
+        // The replaced element is already detached by the pane swap but keeps
+        // sounding while it plays; stop it the moment this element actually
+        // becomes audible so the hand-off has neither a gap nor an overlap.
+        localAudio.addEventListener('playing', () => {
+          if (previousAudioMatches && previousAudioEl && previousAudioEl !== localAudio && !previousAudioEl.paused) {
+            try { previousAudioEl.pause(); } catch { /* best-effort */ }
+          }
+        }, { once: true });
         localAudio.addEventListener('timeupdate', () => {
           saveResumeState();
           updateNowPlayingBar(localAudio);
@@ -8452,7 +9050,13 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           }
         };
 
+        const isReorderDrag = (event: Event) => Boolean((event as DragEvent).dataTransfer?.types.includes('text/set-entry'));
         root.addEventListener('dragover', (event) => {
+          if (isReorderDrag(event)) {
+            // Reordering inside the playlist: allow the drop, no "add" highlight.
+            event.preventDefault();
+            return;
+          }
           event.preventDefault();
           event.stopPropagation();
           root.classList.add('drag-over');
@@ -8465,6 +9069,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           event.preventDefault();
           event.stopPropagation();
           root.classList.remove('drag-over');
+          if (isReorderDrag(event)) return;
           const trackId = Number((event as DragEvent).dataTransfer?.getData('text/track-id') ?? 0);
           appendScanLog(`Playlist drop received: set=${setId} track=${trackId || 'missing'} target=${String(root.dataset.setId ?? '')}`, trackId ? 'info' : 'warning', {
             category: 'playlist-drop',
@@ -8493,9 +9098,42 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         }, true);
       }
 
+      async function reorderSet(setId: number, order: string[], previous: string[] | null, focusEntryId?: string) {
+        const response = await fetch(`/api/sets/${setId}/tracks`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order }),
+        });
+        if (!response.ok) {
+          const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+          showToast(String(payload.error ?? 'Could not reorder the playlist.'), 'error');
+          await openSetPlaylist(setId, { source: 'reorder-failed', keepExpanded: true });
+          return false;
+        }
+        if (previous) setReorderUndo.set(setId, previous);
+        await openSetPlaylist(setId, { source: 'reorder', keepExpanded: true, focusEntryId });
+        return true;
+      }
+
+      async function insertTrackIntoSet(setId: number, trackId: number, position: number, message?: string) {
+        const response = await fetch(`/api/sets/${setId}/tracks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ track_id: trackId, position }),
+        });
+        const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+        if (!response.ok) {
+          showToast(String(payload.error ?? 'Could not add track to playlist.'), 'error');
+          return;
+        }
+        setReorderUndo.delete(setId);
+        showToast(message ?? 'Track added to playlist.', 'success');
+        await openSetPlaylist(setId, { source: 'insert', keepExpanded: true, focusEntryId: String(payload.client_entry_id ?? '') || undefined });
+      }
+
       async function openSetPlaylist(
         setId: number,
-        options: { source?: string; keepExpanded?: boolean } = {},
+        options: { source?: string; keepExpanded?: boolean; focusEntryId?: string } = {},
       ) {
         const setItem = setsPanel.querySelector<HTMLElement>(`.set-item[data-set-id="${setId}"]`);
         const tracksDiv = document.getElementById(`set-tracks-${setId}`) as HTMLElement | null;
@@ -8542,26 +9180,175 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           bindSetDropZone(setItem, setId);
           return true;
         }
-        tracksDiv.innerHTML = tracks.map((t: Record<string, unknown>) => `
-          <div class="set-track-row" data-set-id="${setId}" data-track-id="${esc(String(t.id ?? ''))}" data-entry-id="${esc(String(t.client_entry_id ?? ''))}">
-            <div>
+        const flow = summarizeFlow(tracks);
+        const undoOrder = setReorderUndo.get(setId);
+        const flowSummary = [
+          flow.clashes
+            ? `<strong class="flow-bad">${flow.clashes} clash${flow.clashes === 1 ? '' : 'es'}</strong>`
+            : '<strong class="flow-good">No clashes</strong>',
+          flow.workable ? `${flow.workable} need care` : '',
+          flow.unknown ? `${flow.unknown} unknown` : '',
+        ].filter(Boolean).join(' · ');
+        const setRowMarkup = (t: Record<string, unknown>, index: number) => {
+          const bpm = flowBpm(t);
+          const key = flowKey(t);
+          const genrePill = genrePillMarkup(t, preferences.genreDisplay === 'off' ? 'label' : preferences.genreDisplay);
+          return `
+          <div class="set-track-row" draggable="true" tabindex="0" data-set-id="${setId}" data-track-id="${esc(String(t.id ?? ''))}" data-entry-id="${esc(String(t.client_entry_id ?? ''))}" data-index="${index}" aria-label="${index + 1}. ${esc(t.artist ?? 'Unknown')} – ${esc(t.title ?? 'Untitled')}. Alt+Arrow keys to move.">
+            <span class="set-track-grip" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
+            <span class="set-track-index">${index + 1}</span>
+            <div class="set-track-main">
               <strong><button type="button" class="nav-link inline" data-nav-kind="artist" data-nav-value="${esc(t.artist ?? 'Unknown')}">${esc(t.artist ?? 'Unknown')}</button> - ${esc(t.title ?? 'Untitled')}</strong>
-              <span>${albumNameFor(t) ? `<button type="button" class="nav-link inline subtle" data-nav-kind="album" data-nav-value="${esc(albumNameFor(t))}" data-nav-artist="${esc(t.artist ?? '')}">${esc(albumNameFor(t))}</button> · ` : ''}${t.bpm ? displayBpm(t.bpm, t.id as number) + ' BPM' : '--'} · ${esc(t.key ?? '--')}</span>
+              <span>${genrePill ? `${genrePill} ` : ''}${albumNameFor(t) ? `<button type="button" class="nav-link inline subtle" data-nav-kind="album" data-nav-value="${esc(albumNameFor(t))}" data-nav-artist="${esc(t.artist ?? '')}">${esc(albumNameFor(t))}</button> · ` : ''}${bpm ? displayBpm(bpm, t.id as number) + ' BPM' : '--'} · ${esc(key ?? '--')}</span>
             </div>
-            <button class="icon-btn danger remove-track-btn" data-set-id="${setId}" data-entry-id="${esc(String(t.client_entry_id ?? ''))}" title="Remove">✕</button>
+            <span class="set-track-move">
+              <button type="button" class="icon-btn set-move-btn" data-move="-1" aria-label="Move up" ${index === 0 ? 'disabled' : ''}>▲</button>
+              <button type="button" class="icon-btn set-move-btn" data-move="1" aria-label="Move down" ${index === tracks.length - 1 ? 'disabled' : ''}>▼</button>
+            </span>
+            <button class="icon-btn danger remove-track-btn" data-set-id="${setId}" data-entry-id="${esc(String(t.client_entry_id ?? ''))}" title="Remove" aria-label="Remove from playlist">✕</button>
+          </div>`;
+        };
+        tracksDiv.innerHTML = `
+          <div class="set-flow" data-set-id="${setId}">
+            <div class="set-flow-head">
+              <span class="set-flow-summary">${flowSummary}</span>
+              <span class="set-flow-actions">
+                ${undoOrder ? `<button type="button" class="btn secondary set-undo-btn" data-set-id="${setId}">Undo move</button>` : ''}
+                <button type="button" class="btn secondary set-export-btn" data-set-id="${setId}" aria-haspopup="menu">Export…</button>
+              </span>
+            </div>
+            <div class="set-flow-chart-wrap"></div>
           </div>
-        `).join('') + `<div class="set-drop-zone" data-set-id="${setId}">Drop tracks here to add</div><div class="set-suggestions" id="set-suggestions-${setId}"><div class="scan-log-entry info">Loading intelligent suggestions…</div></div>`;
+          <div class="set-track-list">
+            ${tracks.map((t, index) => setRowMarkup(t, index) + (index < tracks.length - 1 ? transitionBadgeMarkup(t, tracks[index + 1], index, setId) : '')).join('')}
+          </div>
+          <div class="set-drop-zone" data-set-id="${setId}">Drop tracks here to add</div><div class="set-suggestions" id="set-suggestions-${setId}"><div class="scan-log-entry info">Loading intelligent suggestions…</div></div>`;
+        const chartWrap = tracksDiv.querySelector<HTMLElement>('.set-flow-chart-wrap');
+        if (chartWrap) mountSetFlowChart(chartWrap, tracks);
         bindSetDropZone(setItem, setId);
         bindLibraryNavLinks(tracksDiv);
+        const entryOrder = tracks.map((t) => String(t.client_entry_id ?? ''));
+        const moveEntry = (from: number, to: number) => {
+          if (to < 0 || to >= entryOrder.length || from === to) return;
+          const next = [...entryOrder];
+          const [moved] = next.splice(from, 1);
+          next.splice(to, 0, moved);
+          void reorderSet(setId, next, entryOrder, moved);
+        };
         tracksDiv.querySelectorAll<HTMLElement>('.set-track-row[data-set-id]').forEach((row) => {
+          const index = Number(row.dataset.index ?? -1);
           row.addEventListener('click', (event) => {
-            if ((event.target as HTMLElement | null)?.closest('.remove-track-btn, [data-nav-kind]')) return;
+            if ((event.target as HTMLElement | null)?.closest('.remove-track-btn, .set-move-btn, [data-nav-kind]')) return;
             document.querySelector('[data-panel="track"]')?.dispatchEvent(new MouseEvent('click'));
-            void selectTrack(String((row as HTMLElement).dataset.trackId ?? ''), true, true, 0, { flash: true });
+            void selectTrack(String(row.dataset.trackId ?? ''), true, true, 0, { flash: true });
+          });
+          row.addEventListener('keydown', (event) => {
+            if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+              event.preventDefault();
+              event.stopPropagation();
+              moveEntry(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+            } else if (event.key === 'Enter' && event.target === row) {
+              event.preventDefault();
+              row.click();
+            }
+          });
+          row.addEventListener('contextmenu', (event) => {
+            const trackId = Number(row.dataset.trackId ?? 0);
+            if (!trackId || !trackById(trackId)) return;
+            event.preventDefault();
+            openTrackContextMenu(trackId, event.clientX, event.clientY, row);
+          });
+          row.addEventListener('dragstart', (event) => {
+            const transfer = (event as DragEvent).dataTransfer;
+            if (!transfer) return;
+            transfer.setData('text/set-entry', String(row.dataset.entryId ?? ''));
+            transfer.effectAllowed = 'move';
+            row.classList.add('dragging');
+          });
+          row.addEventListener('dragend', () => {
+            row.classList.remove('dragging');
+            tracksDiv.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+          });
+          const dropAfter = (event: DragEvent) => {
+            const rect = row.getBoundingClientRect();
+            return event.clientY > rect.top + rect.height / 2;
+          };
+          row.addEventListener('dragover', (event) => {
+            const types = (event as DragEvent).dataTransfer?.types ?? [];
+            if (!types.includes('text/set-entry') && !types.includes('text/track-id')) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const after = dropAfter(event as DragEvent);
+            tracksDiv.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+            row.classList.add(after ? 'drop-after' : 'drop-before');
+          });
+          row.addEventListener('dragleave', () => row.classList.remove('drop-before', 'drop-after'));
+          row.addEventListener('drop', (event) => {
+            const transfer = (event as DragEvent).dataTransfer;
+            if (!transfer) return;
+            const after = dropAfter(event as DragEvent);
+            row.classList.remove('drop-before', 'drop-after');
+            const entryId = transfer.getData('text/set-entry');
+            const libraryTrackId = Number(transfer.getData('text/track-id') || 0);
+            if (!entryId && !libraryTrackId) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (entryId) {
+              const from = entryOrder.indexOf(entryId);
+              if (from === -1) return;
+              let to = index + (after ? 1 : 0);
+              if (from < to) to -= 1;
+              moveEntry(from, to);
+              return;
+            }
+            // A library track dropped onto a row is inserted at that spot.
+            playlistHeaderClickSuppressionUntil.set(setId, Date.now() + 1200);
+            void insertTrackIntoSet(setId, libraryTrackId, index + (after ? 2 : 1));
           });
         });
+        tracksDiv.querySelectorAll<HTMLElement>('.set-move-btn').forEach((button) => {
+          button.addEventListener('click', (event) => {
+            event.stopPropagation();
+            const row = button.closest<HTMLElement>('.set-track-row');
+            const index = Number(row?.dataset.index ?? -1);
+            if (index < 0) return;
+            moveEntry(index, index + Number(button.dataset.move ?? 0));
+          });
+        });
+        tracksDiv.querySelectorAll<HTMLElement>('.set-bridge-btn').forEach((button) => {
+          button.addEventListener('click', (event) => {
+            event.stopPropagation();
+            const index = Number(button.dataset.bridgeIndex ?? -1);
+            const from = tracks[index];
+            const to = tracks[index + 1];
+            if (!from || !to) return;
+            const exclude = new Set(tracks.map((t) => Number(t.id)));
+            const bridge = pickBridgeTrack(from, to, libraryTracksSnapshot(), exclude);
+            if (!bridge) {
+              showToast('No track in your library mixes cleanly between these two. Try reordering instead.', 'info');
+              return;
+            }
+            void insertTrackIntoSet(setId, Number(bridge.id), index + 2, `Added ${String(bridge.artist ?? 'Unknown')} – ${String(bridge.title ?? 'Untitled')} as a bridge.`);
+          });
+        });
+        tracksDiv.querySelector<HTMLElement>('.set-export-btn')?.addEventListener('click', (event) => {
+          event.stopPropagation();
+          const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+          openExportMenu(setId, rect.left, rect.bottom + 4, event.currentTarget as HTMLElement);
+        });
+        tracksDiv.querySelector<HTMLElement>('.set-undo-btn')?.addEventListener('click', (event) => {
+          event.stopPropagation();
+          const previous = setReorderUndo.get(setId);
+          if (!previous) return;
+          setReorderUndo.delete(setId);
+          void reorderSet(setId, previous, null);
+        });
+        if (options.focusEntryId) {
+          tracksDiv.querySelector<HTMLElement>(`.set-track-row[data-entry-id="${CSS.escape(options.focusEntryId)}"]`)?.focus();
+        }
         tracksDiv.querySelectorAll('.remove-track-btn').forEach((btn) => {
-          btn.addEventListener('click', async () => {
+          btn.addEventListener('click', async (event) => {
+            event.stopPropagation();
             const sid = parseInt((btn as HTMLElement).dataset.setId!, 10);
             const entryId = String((btn as HTMLElement).dataset.entryId ?? '').trim();
             if (!entryId) return;
@@ -8570,6 +9357,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
               setId: sid,
               entryId,
             });
+            setReorderUndo.delete(sid);
             await fetch(`/api/sets/${sid}/tracks/${encodeURIComponent(entryId)}`, { method: 'DELETE' });
             await renderSetsPanel();
           });
@@ -8846,6 +9634,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
               <span>Hide duplicate copies</span>
             </label>
           </div>
+          ${appearanceSettingsMarkup()}
           <div class="empty">Loading collection tools…</div>
         `;
         syncHideDuplicateCopiesControl();
@@ -8874,6 +9663,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
             <span>Hide duplicate copies</span>
           </label>
         </div>
+        ${appearanceSettingsMarkup()}
       `;
       const googleDriveCardMarkup = hasProFeatures ? `
           <section class="library-card">
@@ -10362,8 +11152,17 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           restoredAudio.playbackRate = audioSnapshot.playbackRate;
           const restorePlayback = async () => {
             try {
-              if (Number.isFinite(audioSnapshot!.currentTime) && audioSnapshot!.currentTime > 0) {
-                restoredAudio.currentTime = audioSnapshot!.currentTime;
+              // Hand off at the replaced element's live position so the pane
+              // swap is inaudible; fall back to the request-time snapshot if
+              // the old element is gone or already finished.
+              const liveTime = existingAudio
+                && existingAudio !== restoredAudio
+                && !existingAudio.ended
+                && Number.isFinite(existingAudio.currentTime)
+                ? existingAudio.currentTime
+                : audioSnapshot!.currentTime;
+              if (Number.isFinite(liveTime) && liveTime > 0) {
+                restoredAudio.currentTime = liveTime;
               }
             } catch {
               // Ignore transient seek failures while the media element settles.
@@ -10371,6 +11170,12 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
             if (autoPlay || audioSnapshot!.wasPlaying) {
               try {
                 await restoredAudio.play();
+                // The replaced element is detached by the pane swap, but a
+                // detached media element keeps playing — stop it as soon as
+                // this element takes over so the track is not heard twice.
+                if (existingAudio && existingAudio !== restoredAudio && !existingAudio.paused) {
+                  try { existingAudio.pause(); } catch { /* best-effort */ }
+                }
                 restoredPlayback = true;
                 logPlaybackDebug(`Track detail playback restored for track ${requestedTrackId}`, 'success', {
                   trackId: requestedTrackId,
@@ -10474,6 +11279,18 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     // ── Keyboard playback toggle ─────────────────────────────────────────────
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
+        if (isContextMenuOpen()) {
+          closeContextMenu({ restoreFocus: true });
+          return;
+        }
+        if (isCamelotWheelOpen()) {
+          closeCamelotWheel();
+          return;
+        }
+        if (currentPreviewTrackId() != null) {
+          stopPreview();
+          return;
+        }
         if (tapBpmModal?.classList.contains('open')) {
           closeModal(tapBpmModal);
           returnToSongsPane();
@@ -10577,6 +11394,22 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         return;
       }
       if (isEditableTarget) {
+        return;
+      }
+      if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'p') {
+        if (activeTrackId != null) {
+          event.preventDefault();
+          void previewTrack(activeTrackId);
+        }
+        return;
+      }
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        if (activeTrackId != null) {
+          event.preventDefault();
+          const row = listEl.querySelector<HTMLElement>(`.row[data-id="${activeTrackId}"]`);
+          const rect = row?.getBoundingClientRect();
+          openTrackContextMenu(activeTrackId, rect ? rect.left + 48 : 120, rect ? rect.bottom - 4 : 120, row);
+        }
         return;
       }
       if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.toLowerCase() === 'm') {
@@ -10751,7 +11584,10 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     let searchTimer: ReturnType<typeof setTimeout> | null = null;
     searchEl.addEventListener('input', () => {
       if (searchTimer) clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => loadTracks(searchEl.value.trim()), 200);
+      searchTimer = setTimeout(() => {
+        void loadTracks(searchEl.value.trim());
+        renderFilterBar();
+      }, 200);
     });
     searchEl.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;
@@ -10765,10 +11601,13 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     [bpmMinEl, bpmMaxEl].forEach((el) => el.addEventListener('input', () => {
       renderList(tracks);
       syncActiveTrackRowHighlight();
+      renderFilterBar();
     }));
     keyFilterEl.addEventListener('input', () => {
       renderList(tracks);
       syncActiveTrackRowHighlight();
+      syncKeyWheelButton();
+      renderFilterBar();
     });
     showOnlyNoBpmEl?.addEventListener('change', () => loadTracks(searchEl.value.trim()));
     showPendingGoogleDriveImportsEl?.addEventListener('change', () => {
@@ -10819,6 +11658,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     // ── Boot ──────────────────────────────────────────────────────────────────
       try {
         preferences = parsePreferences(localStorage.getItem(preferencesKey));
+        applyTheme(preferences.theme);
         try {
           const savedFavs = localStorage.getItem(gdriveFavoritesKey);
           if (savedFavs) favoritedGoogleDriveFolders = JSON.parse(savedFavs) as Array<{ id: string; name: string }>;
@@ -10838,6 +11678,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       updateScanDirectoryDisplay();
       syncAddMusicUi();
       preferences = { ...defaultPreferences };
+      applyTheme(preferences.theme);
       syncHideDuplicateCopiesControl();
       setListDensity(preferences.defaultListDensity);
     }

@@ -13,6 +13,8 @@ import {
 import { isIgnoredGoogleDriveAudioFileName } from '@/lib/google-drive-files';
 import { googleFeaturesEnabled } from '@/lib/app-flavor';
 import { parseTrackSearchQuery } from '@/lib/track-search';
+import { effectiveGenre, genreInfo } from '@/lib/genres';
+import { toCamelot } from '@/lib/camelot';
 import {
   cloudSourceLabel,
   cloudSourceKindFromPath,
@@ -259,6 +261,8 @@ function ensureSchema(): void {
     ['spotify_url', 'TEXT'],
     ['file_size', 'INTEGER'],
     ['file_mtime', 'REAL'],
+    ['genre', 'TEXT'],
+    ['genre_override', 'TEXT'],
   ] as const;
   const trackExisting = new Set(
     db.prepare("SELECT name FROM pragma_table_info('tracks')").all().map((row) => String((row as Record<string, unknown>).name)),
@@ -460,6 +464,8 @@ export interface Track {
   artist_canonical: string | null;
   album_canonical: string | null;
   manual_cues: Array<{ time: number; label?: string }> | null;
+  genre: string | null;
+  genre_override: string | null;
   created_at: Date | null;
 }
 
@@ -523,6 +529,8 @@ function mapTrack(row: Record<string, unknown>): Track {
     file_size: row.file_size == null ? null : Number(row.file_size),
     file_mtime: row.file_mtime == null ? null : Number(row.file_mtime),
     track_notes: row.track_notes == null ? null : String(row.track_notes),
+    genre: row.genre == null ? null : String(row.genre),
+    genre_override: row.genre_override == null ? null : String(row.genre_override),
     embedded_album_art: toBoolean(row.embedded_album_art),
     ignored: toBoolean(row.ignored),
     manual_cues: parseJson<Array<{ time: number; label?: string }>>(row.manual_cues, []),
@@ -657,6 +665,18 @@ function sanitizeAlbumArtUrl(
   return value;
 }
 
+function serializeGenre(track: { genre?: string | null; genre_override?: string | null }) {
+  const effective = effectiveGenre(track);
+  const info = genreInfo(effective);
+  return {
+    genre: track.genre ?? null,
+    genre_override: track.genre_override ?? null,
+    effective_genre: effective,
+    genre_family: info?.family ?? null,
+    genre_color: info?.color ?? null,
+  };
+}
+
 export function serializeTrack(
   track: Track,
   options?: { includeEmbeddedArtwork?: boolean },
@@ -696,6 +716,7 @@ export function serializeTrack(
     album_art_review_notes: track.album_art_review_notes,
     album_group_key: track.album_group_key,
     track_notes: track.track_notes,
+    ...serializeGenre(track),
     embedded_album_art: Boolean(track.embedded_album_art),
     album_art_match_debug: track.album_art_match_debug,
     spotify_album_name: displaySpotifyAlbumName,
@@ -849,6 +870,10 @@ export function serializeTrackGroup(
     album_art_review_notes: preferValue(tracks, (track) => track.album_art_review_notes, base.album_art_review_notes),
     album_group_key: preferValue(tracks, (track) => track.album_group_key, base.album_group_key),
     track_notes: preferValue(tracks, (track) => track.track_notes, base.track_notes),
+    ...serializeGenre({
+      genre: preferValue(tracks, (track) => track.genre || null, base.genre),
+      genre_override: preferValue(tracks, (track) => track.genre_override || null, base.genre_override),
+    }),
     embedded_album_art: tracks.some((track) => Boolean(track.embedded_album_art)),
     album_art_match_debug: preferValue(tracks, (track) => track.album_art_match_debug, base.album_art_match_debug),
     spotify_album_name: preferValue(tracks, (track) => smartCapitalize(track.spotify_album_name), base.spotify_album_name),
@@ -931,9 +956,9 @@ export async function searchTrackRows(params: SearchParams): Promise<Track[]> {
   if (query) {
     const parsed = parseTrackSearchQuery(query);
     for (const term of parsed.textTerms) {
-      clauses.push("(LOWER(title) LIKE LOWER(?) OR LOWER(artist) LIKE LOWER(?) OR LOWER(album) LIKE LOWER(?) OR LOWER(spotify_album_name) LIKE LOWER(?) OR LOWER(COALESCE(custom_tags, '')) LIKE LOWER(?) OR LOWER(COALESCE(track_notes, '')) LIKE LOWER(?) OR LOWER(COALESCE(path, '')) LIKE LOWER(?))");
+      clauses.push("(LOWER(title) LIKE LOWER(?) OR LOWER(artist) LIKE LOWER(?) OR LOWER(album) LIKE LOWER(?) OR LOWER(spotify_album_name) LIKE LOWER(?) OR LOWER(COALESCE(custom_tags, '')) LIKE LOWER(?) OR LOWER(COALESCE(track_notes, '')) LIKE LOWER(?) OR LOWER(COALESCE(path, '')) LIKE LOWER(?) OR LOWER(COALESCE(genre_override, genre, '')) LIKE LOWER(?))");
       const like = `%${term}%`;
-      values.push(like, like, like, like, like, like, like);
+      values.push(like, like, like, like, like, like, like, like);
     }
     for (const filter of parsed.filters) {
       if (filter.kind === 'ignored') {
@@ -958,7 +983,10 @@ export async function searchTrackRows(params: SearchParams): Promise<Track[]> {
       if (filter.kind === 'key') {
         if (filter.missing) {
           clauses.push("(COALESCE(key, '') = '' AND COALESCE(spotify_key, '') = '' AND COALESCE(key_numeric, '') = '')");
-        } else if (filter.value) {
+        } else if (filter.value && !toCamelot(filter.value.replace(/\+$/, ''))) {
+          // Camelot keys ("8A", "8A+") need wheel-aware matching, which the
+          // shared matcher applies after the query; SQL LIKE would turn
+          // "1A" into 11A/12A and "8A+" into nothing.
           clauses.push('(UPPER(key) LIKE UPPER(?) OR UPPER(spotify_key) LIKE UPPER(?) OR UPPER(key_numeric) LIKE UPPER(?))');
           const like = `%${filter.value}%`;
           values.push(like, like, like);
@@ -1022,11 +1050,16 @@ export async function updateTrackMetadata(
     album_art_review_status?: string | null;
     album_art_review_notes?: string | null;
     track_notes?: string | null;
+    genre_override?: string | null;
     source_preference?: PreferredSourceKind;
   },
 ): Promise<void> {
   const current = await getTrackById(id);
   if (!current) return;
+  if (patch.genre_override !== undefined) {
+    const value = String(patch.genre_override ?? '').trim();
+    execute('UPDATE tracks SET genre_override = ? WHERE id = ?', value || null, id);
+  }
 
   const title = patch.title !== undefined ? patch.title : current.title;
   const artist = patch.artist !== undefined ? patch.artist : current.artist;
@@ -2273,15 +2306,54 @@ export async function addTrackToSet(setId: number, trackId: number): Promise<voi
 
 // Fast variant: insert locally and push to server in the background.
 // Skips the pre-sync pull so the response is immediate.
-export async function addTrackToSetFast(setId: number, trackId: number): Promise<void> {
+export async function addTrackToSetFast(
+  setId: number,
+  trackId: number,
+  options: { position?: number } = {},
+): Promise<string> {
   const setExists = queryOne<Record<string, unknown>>('SELECT id FROM sets WHERE id = ? LIMIT 1', setId);
   if (!setExists) throw new Error('Playlist not found.');
   const trackExists = queryOne<Record<string, unknown>>('SELECT id FROM tracks WHERE id = ? LIMIT 1', trackId);
   if (!trackExists) throw new Error('Track not found.');
   const countRow = queryOne<Record<string, unknown>>('SELECT COUNT(*) AS count FROM set_tracks WHERE set_id = ?', setId);
-  const position = Number(countRow?.count ?? 0) + 1;
-  execute('INSERT INTO set_tracks (set_id, track_id, client_entry_id, position) VALUES (?, ?, ?, ?)', setId, trackId, randomUUID(), position);
+  const count = Number(countRow?.count ?? 0);
+  const entryId = randomUUID();
+  const requested = Number(options.position);
+  if (Number.isInteger(requested) && requested >= 1 && requested <= count) {
+    // Insert in the middle: open a gap at `requested` without tripping the
+    // UNIQUE(set_id, position) constraint (shift via negative positions).
+    transaction(() => {
+      execute('UPDATE set_tracks SET position = -(position + 1) WHERE set_id = ? AND position >= ?', setId, requested);
+      execute('UPDATE set_tracks SET position = -position WHERE set_id = ? AND position < 0', setId);
+      execute('INSERT INTO set_tracks (set_id, track_id, client_entry_id, position) VALUES (?, ?, ?, ?)', setId, trackId, entryId, requested);
+    });
+  } else {
+    execute('INSERT INTO set_tracks (set_id, track_id, client_entry_id, position) VALUES (?, ?, ?, ?)', setId, trackId, entryId, count + 1);
+  }
   // Push to server without blocking — conflict resolution happens on next full sync
+  syncSetToServer(setId).catch(() => {});
+  return entryId;
+}
+
+/**
+ * Reorder a playlist. `entryIds` must list every entry of the set exactly
+ * once (client_entry_id values) in the new order.
+ */
+export async function reorderSetTracks(setId: number, entryIds: string[]): Promise<void> {
+  const setExists = queryOne<Record<string, unknown>>('SELECT id FROM sets WHERE id = ? LIMIT 1', setId);
+  if (!setExists) throw new Error('Playlist not found.');
+  const rows = queryAll<Record<string, unknown>>('SELECT client_entry_id FROM set_tracks WHERE set_id = ?', setId);
+  const existing = new Set(rows.map((row) => String(row.client_entry_id ?? '')));
+  const requested = entryIds.map((id) => String(id));
+  if (requested.length !== existing.size || new Set(requested).size !== requested.length || requested.some((id) => !existing.has(id))) {
+    throw new Error('Playlist order conflict: the playlist changed. Reload and try again.');
+  }
+  transaction(() => {
+    execute('UPDATE set_tracks SET position = -position WHERE set_id = ?', setId);
+    requested.forEach((entryId, index) => {
+      execute('UPDATE set_tracks SET position = ? WHERE set_id = ? AND client_entry_id = ?', index + 1, setId, entryId);
+    });
+  });
   syncSetToServer(setId).catch(() => {});
 }
 

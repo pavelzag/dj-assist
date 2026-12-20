@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import packageJson from '../../../package.json';
 import { appFlavor as resolveAppFlavor } from '@/lib/app-flavor';
 import { serverRuntimeSummary } from '@/lib/runtime-settings';
+import { KNOWN_GENRES } from '@/lib/genres';
 
 export default async function AppShell({
   clientInit,
@@ -44,7 +45,12 @@ export default async function AppShell({
             <div className="filters">
               <input id="bpm-min" type="number" step="0.1" placeholder="BPM min" />
               <input id="bpm-max" type="number" step="0.1" placeholder="BPM max" />
-              <input id="key-filter" placeholder="Key" />
+              <span className="key-filter-group">
+                <input id="key-filter" placeholder="Key" title="Exact key (8A) or keys that mix from it (8A+)" />
+                <button type="button" className="icon-btn key-wheel-btn" id="key-wheel-btn" aria-label="Open Camelot wheel key picker" title="Pick a key on the Camelot wheel">
+                  <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" strokeWidth="1.6" /><circle cx="10" cy="10" r="4" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M10 2v4M10 14v4M2 10h4M14 10h4" stroke="currentColor" strokeWidth="1.6" /></svg>
+                </button>
+              </span>
               {isDebugFlavor ? (
                 <label>
                   <input id="show-pending-google-drive-imports" type="checkbox" /> Show unrecognized imports
@@ -206,8 +212,11 @@ export default async function AppShell({
           </div>
           <div className="shortcuts-list">
             <div><strong>Cmd/Ctrl + K</strong><span>Open command palette</span></div>
-            <div><strong>Palette filters</strong><span>Type `bpm:138-142`, `key:8A`, `art:missing`, `notes:cue`, or `duplicate`</span></div>
+            <div><strong>Palette filters</strong><span>Type `bpm:138-142`, `key:8A`, `key:8A+` (mixes from 8A), `genre:trap`, `art:missing`, `notes:cue`, or `duplicate`</span></div>
             <div><strong>Space</strong><span>Play or pause</span></div>
+            <div><strong>P</strong><span>Preview 15 seconds from the drop (press again or Esc to stop)</span></div>
+            <div><strong>Right-click / Shift + F10</strong><span>Track actions: playlists, genre, find mixable tracks, reveal in Finder</span></div>
+            <div><strong>Alt + Arrow Up / Down</strong><span>Move the focused track inside a playlist</span></div>
             <div><strong>Arrow Left / Right</strong><span>Scrub current track by 5s</span></div>
             <div><strong>Arrow Up / Down</strong><span>Select previous or next track</span></div>
             <div><strong>Ctrl + N / Ctrl + P</strong><span>Select next or previous track</span></div>
@@ -239,6 +248,10 @@ export default async function AppShell({
               <label><span>Title</span><input id="edit-meta-title" /></label>
               <label><span>Album</span><input id="edit-meta-album" list="album-suggestions" /></label>
               <label><span>Key</span><input id="edit-meta-key" /></label>
+              <label><span>Genre</span><input id="edit-meta-genre" list="genre-suggestions" placeholder="From file tag" /></label>
+              <datalist id="genre-suggestions">
+                {KNOWN_GENRES.map((genre) => <option key={genre} value={genre} />)}
+              </datalist>
               <label className="metadata-wide"><span>Tags</span><input id="edit-meta-tags" placeholder="warmup, vocal, peak-time" /></label>
               <label className="metadata-wide"><span>Notes</span><textarea id="edit-meta-notes" rows={4} placeholder="Anything useful for this track..." /></label>
             </div>

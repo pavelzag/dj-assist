@@ -540,6 +540,39 @@ def _tag_value(tags, *keys: str) -> Optional[str]:
     return None
 
 
+def _genre_value(tags) -> str:
+    """Return the file's genre tag as text ("" when absent).
+
+    ID3 stores genres in TCON, sometimes as numeric ID3v1 references like
+    "(17)"; mutagen's ``genres`` property resolves those to names. Vorbis and
+    FLAC use ``genre``; MP4 uses ``\xa9gen``.
+    """
+    if not tags:
+        return ""
+    try:
+        frame = tags.get("TCON")
+        genres = getattr(frame, "genres", None) if frame is not None else None
+        if genres:
+            return "; ".join(str(item).strip() for item in genres if str(item).strip())[:200]
+    except Exception:
+        pass
+    value = _tag_value(tags, "genre", "GENRE", "\xa9gen")
+    return (value or "").strip()[:200]
+
+
+def read_genre_tag(filepath: str) -> str:
+    """Read only the genre tag, without decoding audio (cheap backfill path)."""
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(filepath)
+        if audio is None:
+            return ""
+        return _genre_value(audio.tags)
+    except Exception:
+        return ""
+
+
 def _normalize_artist(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
@@ -843,6 +876,7 @@ def extract_metadata(filepath: str, original_name: Optional[str] = None) -> dict
         "release_year": 0,
         "embedded_album_art_url": "",
         "embedded_album_art_mime": "",
+        "genre": "",
     }
 
     try:
@@ -858,6 +892,7 @@ def extract_metadata(filepath: str, original_name: Optional[str] = None) -> dict
         metadata["track_number"] = _parse_int_tag(_tag_value(audio.tags, "TRCK", "tracknumber"))
         metadata["release_year"] = _parse_int_tag(_tag_value(audio.tags, "TDRC", "date", "year"))
         metadata["key"] = _tag_value(audio.tags, "TKEY", "initialkey", "key")
+        metadata["genre"] = _genre_value(audio.tags)
         bpm_text = _tag_value(audio.tags, "TBPM", "bpm")
         if bpm_text:
             try:
@@ -1147,6 +1182,7 @@ def _process_scan_candidate(
 
     if server_track:
         track_data = _server_track_to_local(server_track, filepath, file_hash, file_size, file_mtime)
+        track_data["genre"] = metadata.get("genre") or ""
         if track_data.get("album_art_url"):
             preferred_album_art_url = str(track_data.get("album_art_url") or "")
             preferred_album_art_source = str(track_data.get("album_art_source") or "server_lookup")
@@ -1590,6 +1626,7 @@ def scan_directory(
             "title": metadata["title"],
             "artist": metadata["artist"],
             "album": metadata["album"],
+            "genre": metadata.get("genre") or "",
             "duration": metadata["duration"],
             "bitrate": metadata["bitrate"],
             "bpm": bpm,
@@ -1750,6 +1787,12 @@ def scan_directory(
                         if not fetch_album_art or has_art:
                             skip_reason = "album_art_present"
                 if skip_reason:
+                    if getattr(existing, "genre", None) is None:
+                        # Libraries scanned before genre support: fill the
+                        # genre from tags only, without re-analysing audio.
+                        # "" marks "no tag" so the file is not read again.
+                        db.add_track({"path": filepath, "genre": read_genre_tag(filepath)}, session=scan_session, commit=False)
+                        pending_writes += 1
                     results["skipped"] += 1
                     processed += 1
                     _emit({"event": "track_complete", "path": filepath, "file": Path(filepath).name, "status": "skipped", "reason": skip_reason})

@@ -1051,6 +1051,19 @@ ipcMain.handle('desktop:show-item-in-folder', async (_event, targetPath) => {
   return true;
 });
 
+ipcMain.handle('desktop:save-text-file', async (_event, payload) => {
+  const defaultName = String(payload?.defaultName ?? 'export.txt').replace(/[\\/]+/g, ' ').trim() || 'export.txt';
+  const content = String(payload?.content ?? '');
+  const extension = (defaultName.split('.').pop() || 'txt').toLowerCase();
+  const result = await dialog.showSaveDialog({
+    defaultPath: path.join(app.getPath('documents'), defaultName),
+    filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+  });
+  if (result.canceled || !result.filePath) return { saved: false, path: null };
+  await fs.promises.writeFile(result.filePath, content, 'utf8');
+  return { saved: true, path: result.filePath };
+});
+
 ipcMain.handle('desktop:open-external', async (_event, targetUrl) => {
   const value = String(targetUrl ?? '').trim();
   if (!value) return false;

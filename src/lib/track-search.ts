@@ -1,3 +1,6 @@
+import { keyCompatibility, toCamelot } from '@/lib/camelot';
+import { effectiveGenre, genreInfo } from '@/lib/genres';
+
 export type TrackSearchFilter =
   | { kind: 'bpm'; min?: number | null; max?: number | null; missing?: boolean }
   | { kind: 'key'; value?: string | null; missing?: boolean }
@@ -5,6 +8,7 @@ export type TrackSearchFilter =
   | { kind: 'ignored'; value: boolean }
   | { kind: 'notes'; value: string }
   | { kind: 'tag'; value: string }
+  | { kind: 'genre'; value: string }
   | { kind: 'duplicate'; value: boolean };
 
 export type ParsedTrackSearch = {
@@ -102,6 +106,11 @@ export function parseTrackSearchQuery(query: string): ParsedTrackSearch {
       continue;
     }
 
+    if (key === 'genre' || key === 'g') {
+      filters.push({ kind: 'genre', value: value.replace(/_/g, ' ') });
+      continue;
+    }
+
     if (key === 'tag' || key === 'tags') {
       filters.push({ kind: 'tag', value });
       continue;
@@ -121,6 +130,38 @@ export function parseTrackSearchQuery(query: string): ParsedTrackSearch {
 
 function normalize(value: unknown): string {
   return String(value ?? '').trim().toLowerCase();
+}
+
+/**
+ * Key filter: "8A" matches exactly 8A (not 18A/11A), "8A+" matches every key
+ * that mixes smoothly from 8A, musical notation ("Am") is converted, and
+ * anything else falls back to a substring match.
+ */
+export function matchesKeyFilter(trackKey: unknown, filterValue: string): boolean {
+  const raw = String(filterValue ?? '').trim();
+  if (!raw) return true;
+  const compatible = raw.endsWith('+');
+  const wanted = toCamelot(compatible ? raw.slice(0, -1) : raw);
+  if (wanted) {
+    const have = toCamelot(trackKey);
+    if (!have) return false;
+    return compatible ? (keyCompatibility(wanted, have) ?? 0) >= 2 : have === wanted;
+  }
+  return normalize(trackKey).includes(normalize(raw));
+}
+
+/** Genre filter: matches the normalised genre, its family, or the raw tag text. */
+export function matchesGenreFilter(track: Record<string, unknown>, filterValue: string): boolean {
+  const wanted = normalize(filterValue);
+  if (!wanted) return true;
+  const effective = typeof track.effective_genre === 'string' && track.effective_genre
+    ? track.effective_genre
+    : effectiveGenre(track as { genre?: unknown; genre_override?: unknown });
+  if (normalize(effective) === wanted) return true;
+  const info = genreInfo(effective);
+  if (info && (normalize(info.family) === wanted || normalize(info.familyLabel) === wanted)) return true;
+  if (wanted === 'none' || wanted === 'missing') return !effective && !normalize(track.genre_override) && !normalize(track.genre);
+  return normalize(track.genre_override).includes(wanted) || normalize(track.genre).includes(wanted);
 }
 
 function hasTextMatch(haystacks: string[], terms: string[]): boolean {
@@ -143,6 +184,9 @@ export function matchesTrackSearchQuery(
     String(track.path ?? ''),
     Array.isArray(track.custom_tags) ? track.custom_tags.join(' ') : String(track.custom_tags ?? ''),
     String(track.track_notes ?? ''),
+    String(track.genre_override ?? ''),
+    String(track.genre ?? ''),
+    String(track.effective_genre ?? ''),
   ];
   if (!hasTextMatch(haystacks, parsed.textTerms)) return false;
 
@@ -163,7 +207,7 @@ export function matchesTrackSearchQuery(
         if (effectiveKey) return false;
         continue;
       }
-      if (filter.value && !effectiveKey.includes(normalize(filter.value))) return false;
+      if (filter.value && !matchesKeyFilter(effectiveKey, filter.value)) return false;
       continue;
     }
     if (filter.kind === 'art') {
@@ -179,6 +223,10 @@ export function matchesTrackSearchQuery(
     if (filter.kind === 'notes') {
       const notes = normalize(track.track_notes ?? '');
       if (!notes.includes(normalize(filter.value))) return false;
+      continue;
+    }
+    if (filter.kind === 'genre') {
+      if (!matchesGenreFilter(track, filter.value)) return false;
       continue;
     }
     if (filter.kind === 'tag') {

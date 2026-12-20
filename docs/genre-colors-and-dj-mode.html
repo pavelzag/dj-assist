@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genre colours and DJ mode</title>
+<meta name="claude:search" content="A proposal for a DJ library app covering two features: colour-coding the songs list by genre, with colour families and darker or lighter shades for sub-genres, and adding built-in two-deck DJ mixing. It has a live genre-coloured track list, a tag normaliser you can type into, a playable two-deck mixer demo with synthesised beats, sync and crossfader, and effort estimates for each level of DJ features. Works as a product spec or feasibility study.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#06080e;--panel:#090d17;--panel2:#0e1322;--line:#1c2438;--ink:#dde4f4;--muted:#8291b0;--orange:#ff6c00;--violet:#7c5cff;--good:#35d07f;--ok:#ffc24a;--bad:#ff4d5e}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,ui-sans-serif,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,52px);line-height:1.05;margin:0 0 14px;font-weight:800;letter-spacing:-.02em}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.1;margin:0 0 10px;font-weight:700}
+h3{font-size:17px;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.lead{font-size:18px}
+.muted{color:var(--muted)}
+.small{font-size:13px}
+code{font:13px/1.4 ui-monospace,Menlo,monospace;background:var(--panel2);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-block:1px solid var(--line);background:var(--panel);white-space:nowrap}
+nav.scroll a{flex:none;color:var(--muted);text-decoration:none;padding:6px 12px;border-radius:999px;font-size:14px}
+nav.scroll a:hover,nav.scroll a:focus-visible{color:var(--ink);background:var(--panel2)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+section{border-bottom:1px solid var(--line)}
+section.alt{background:var(--panel)}
+.grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,48px);align-items:start}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
+.facts{display:grid;gap:10px;margin-top:16px}
+.facts div{border-left:2px solid var(--line);padding-left:12px}
+.facts b{display:block;font-size:13px;color:var(--muted);font-weight:600}
+.win{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 20px 50px -20px #000}
+section.alt .win{background:var(--bg)}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.pad{padding:14px}
+button{font:inherit;font-size:14px;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 14px;min-height:40px;cursor:pointer}
+button:hover{border-color:#2c3756}
+button:focus-visible,a:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+button.on{border-color:var(--orange);background:rgba(255,108,0,.14);color:#ffd2b0}
+input[type=text]{font:inherit;font-size:16px;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
+input[type=range]{accent-color:var(--orange);width:100%}
+.answers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:20px 0 28px}
+@media(max-width:720px){.answers{grid-template-columns:minmax(0,1fr)}}
+.ans{border:1px solid var(--line);border-radius:14px;padding:16px 18px;background:rgba(9,13,23,.7)}
+.ans b{display:block;font-size:20px;margin-bottom:4px}
+.hero{background:radial-gradient(1000px 420px at 90% -10%,rgba(160,103,63,.28),transparent 60%),radial-gradient(800px 400px at 0% 0%,rgba(124,92,255,.14),transparent 60%),var(--bg)}
+
+/* songs pane */
+.seg{display:inline-flex;gap:4px;flex-wrap:wrap}
+.seg button{min-height:34px;padding:4px 12px;font-size:13px}
+.songs{display:grid}
+.song{--g:transparent;position:relative;display:grid;grid-template-columns:40px minmax(0,1fr) minmax(0,150px) 52px 44px;gap:12px;align-items:center;padding:8px 14px 8px 18px;border-bottom:1px solid var(--line);cursor:pointer}
+.song:focus-visible{outline-offset:-2px}
+.song .art{width:40px;height:40px;border-radius:6px;background:linear-gradient(135deg,var(--g),#06080e);display:grid;place-items:center;font-size:11px;font-weight:700;color:#fff}
+.song .tt{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.song .tt small{display:block;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis}
+.song .num{font-variant-numeric:tabular-nums;font-size:14px;text-align:right}
+.song .num.k{font-weight:700;text-align:left}
+.pill{display:inline-flex;align-items:center;gap:6px;max-width:100%;font-size:12.5px;padding:2px 9px;border-radius:999px;border:1px solid color-mix(in srgb,var(--g) 60%,transparent);background:color-mix(in srgb,var(--g) 22%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill.none{border-style:dashed;border-color:var(--line);background:none;color:var(--muted)}
+.songs.v-stripe .song::before{content:"";position:absolute;left:0;top:0;bottom:0;width:5px;background:var(--g)}
+.songs.v-stripe .song{background:color-mix(in srgb,var(--g) var(--tint),transparent)}
+.songs.v-fill .song{background:color-mix(in srgb,var(--g) calc(var(--tint) * 2.2),transparent)}
+.songs.v-pill .song{background:none}
+.song.sel{box-shadow:inset 0 0 0 2px var(--orange)}
+.song:hover{filter:brightness(1.15)}
+.song.hide{display:none}
+@media(max-width:600px){.song{grid-template-columns:40px minmax(0,1fr) 48px}.song .gcell,.song .num.k{display:none}}
+
+/* palette */
+.fams{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.fam{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--panel2)}
+.fam h3{font-size:15px;display:flex;justify-content:space-between;gap:8px}
+.fam h3 span{color:var(--muted);font-weight:500;font-size:13px}
+.sw{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;padding:5px 4px;min-height:34px;border-radius:8px;text-align:left}
+.sw:hover{background:rgba(255,255,255,.04)}
+.sw i{width:34px;height:22px;border-radius:5px;flex:none}
+.sw small{margin-left:auto;color:var(--muted);font:12px ui-monospace,Menlo,monospace}
+.sw.on{background:rgba(255,108,0,.12)}
+
+/* normaliser */
+.norm{display:grid;gap:12px}
+.out{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);min-height:58px}
+.out i{width:40px;height:30px;border-radius:6px;flex:none}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;color:var(--muted);font-weight:600;font-size:13px;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{min-height:32px;padding:3px 10px;font-size:13px;border-radius:999px}
+
+/* steps */
+.steps{display:grid;gap:10px;counter-reset:s}
+.step{display:grid;grid-template-columns:34px minmax(0,1fr);gap:12px;align-items:start}
+.step::before{counter-increment:s;content:counter(s);width:30px;height:30px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);display:grid;place-items:center;font-weight:700;font-size:14px;color:var(--orange)}
+.step p{margin:2px 0 0;font-size:15px}
+
+/* DJ demo */
+.dj{display:grid;grid-template-columns:minmax(0,1fr) 150px minmax(0,1fr);gap:12px;padding:14px}
+@media(max-width:700px){.dj{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.mix{grid-column:1/-1;order:3}}
+.deck{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--panel2);display:grid;gap:10px}
+.deck h3{display:flex;justify-content:space-between;align-items:baseline;margin:0}
+.deck h3 span{font-size:13px;color:var(--muted);font-weight:500}
+.plat{width:min(130px,100%);aspect-ratio:1;border-radius:50%;margin:0 auto;background:radial-gradient(circle,#1a2236 0 18%,#0b0f1a 19% 60%,#151c2e 61% 63%,#0b0f1a 64%);border:2px solid var(--line);position:relative}
+.plat i{position:absolute;left:50%;top:4%;width:3px;height:30%;margin-left:-1.5px;background:var(--orange);border-radius:2px;transform-origin:50% 153%}
+.bpm{font-size:28px;font-weight:800;font-variant-numeric:tabular-nums;text-align:center;line-height:1}
+.bpm small{font-size:13px;color:var(--muted);font-weight:500;display:block;margin-top:4px}
+.beats{display:flex;gap:6px;justify-content:center}
+.beats i{width:18px;height:8px;border-radius:3px;background:var(--line)}
+.beats i.lit{background:var(--orange)}
+.beats i.lit.one{background:#fff}
+.row2{display:flex;gap:6px;flex-wrap:wrap}
+.row2 button{flex:1}
+.lbl{font-size:13px;color:var(--muted);display:flex;justify-content:space-between}
+.mix{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--panel2);display:grid;gap:12px;align-content:start}
+.phase{height:24px;border-radius:6px;background:var(--bg);position:relative;overflow:hidden;border:1px solid var(--line)}
+.phase::before{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--muted)}
+.phase i{position:absolute;top:3px;bottom:3px;width:8px;margin-left:-4px;left:50%;border-radius:3px;background:var(--good)}
+.djnote{padding:0 14px 14px;font-size:13px;color:var(--muted)}
+
+/* levels */
+.lv{display:grid;gap:14px}
+.lv .r{display:grid;grid-template-columns:minmax(0,260px) minmax(0,1fr);gap:16px;align-items:start;border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--panel2)}
+@media(max-width:700px){.lv .r{grid-template-columns:minmax(0,1fr)}}
+.lv h3{margin:0}
+.lv .wk{font-size:26px;font-weight:800;color:var(--orange);line-height:1.1}
+.track{height:12px;border-radius:6px;background:var(--bg);overflow:hidden;margin:8px 0 10px}
+.track i{display:block;height:100%;background:var(--orange);border-radius:6px}
+.lv ul{margin:0;padding-left:18px;font-size:15px}
+.diff{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}
+.d1{color:var(--good);background:rgba(53,208,127,.1)}.d2{color:var(--ok);background:rgba(255,194,74,.1)}.d3{color:var(--bad);background:rgba(255,77,94,.12)}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:7em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:6.5em;margin-inline-start:-7em;color:var(--muted);font-size:13px}}
+.risk{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.risk div{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--panel2)}
+.risk b{display:block;margin-bottom:4px}
+.risk p{font-size:15px;margin:0}
+footer{padding:28px max(5vw,16px);color:var(--muted);font-size:13px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap">
+<h1>Genre colours and a built-in DJ mode</h1>
+<div class="answers">
+<div class="ans"><b>Genre colours: yes, but genre data comes first</b>DJ Assist doesn't store genre today. The scanner reads tags but drops the genre. Once it's stored, give each genre family one hue and each sub-genre a lighter or darker shade of it: hip hop brown, trap a deeper brown. Show the colour as a stripe at the left edge plus a soft row tint, so text and the selection stay readable. That's about a week of work.</div>
+<div class="ans"><b>DJ mode: possible, in three sizes</b>Electron includes Chrome's Web Audio, which can run two decks, EQ, crossfader and tempo with key lock. Rough effort for one developer: <strong>2–3 weeks</strong> to preview transitions in a playlist, <strong>2–3 months</strong> for a two-deck practice mode, and <strong>6+ months</strong> for something reliable enough to play a gig on. Start with transition preview.</div>
+</div>
+
+<div class="win" id="songs-pane">
+<div class="bar">
+<span style="margin-right:auto">Songs · 15 tracks</span>
+<span class="seg" role="group" aria-label="Colour style">
+<button data-v="stripe" class="on">Stripe + tint</button><button data-v="fill">Full tint</button><button data-v="pill">Label only</button>
+</span>
+<label style="display:flex;gap:8px;align-items:center;min-width:150px">Tint <input type="range" id="tint" min="0" max="24" value="12" aria-label="Tint strength"></label>
+</div>
+<div class="songs v-stripe" id="songs" style="--tint:12%"></div>
+<div class="bar" style="border-top:1px solid var(--line);border-bottom:0"><span id="songsfoot">Click a row to select it. The orange selection outline must still stand out on every genre.</span></div>
+</div>
+<p class="small muted" style="margin-top:10px">Sample tracks and tags, invented for this mockup. Each genre on the left comes from the raw file tag shown under it, passed through the normaliser described below.</p>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#data">Genre data</a><a href="#palette">Palette</a><a href="#style">Row style</a><a href="#normalise">Tag clean-up</a><a href="#build-genre">Genre build plan</a><a href="#dj">DJ mode demo</a><a href="#levels">Effort by level</a><a href="#pieces">Technical pieces</a><a href="#risks">Risks</a>
+</nav>
+
+<section class="band alt" id="data"><div class="wrap grid">
+<div>
+<h2>Where the genre comes from</h2>
+<p>The <code>tracks</code> table (<code>src/lib/db.ts:134</code>, <code>dj_assist/db.py</code>) has no genre column, and the scanner reads tags through mutagen without keeping the genre. Combine four sources, with the most reliable first:</p>
+</div>
+<div class="steps">
+<div class="step"><div><h3>Your own override</h3><p>A <code>genre_override</code> column, set from the detail pane or the right-click menu. It works like the existing <code>bpm_override</code>. Always wins.</p></div></div>
+<div class="step"><div><h3>The file's genre tag</h3><p>ID3 <code>TCON</code>, Vorbis <code>GENRE</code>, MP4 <code>©gen</code>, all available through mutagen's <code>genre</code> key. It's free and instant, and most store-bought tracks have it, but the text is messy (“Hip-Hop/Rap”, “Melodic House &amp; Techno”), so it goes through the normaliser.</p></div></div>
+<div class="step"><div><h3>Spotify artist genres</h3><p>The app already matches tracks to Spotify. The artist endpoint returns genre names such as “trap” or “deep house”. These describe the artist, not the track, and may be empty, so use them only when the tag is missing or too broad (“Electronic”). Check that the app's Spotify access still returns artist genres before relying on this.</p></div></div>
+<div class="step"><div><h3>Later: audio classification</h3><p>A trained model run during analysis (Essentia's genre models, for example) can tag files with no metadata. It's accurate for broad families but adds a large dependency, so treat it as a later option.</p></div></div>
+</div>
+</div></section>
+
+<section class="band" id="palette"><div class="wrap">
+<h2>Palette: one hue per family, shades for sub-genres</h2>
+<p>This builds on your idea of brown for hip hop and darker brown for trap. Hue tells you the family from across the room, and shade tells you the sub-genre up close. On the app's near-black background, very dark shades disappear, so trap is a <em>deeper, redder</em> brown rather than a darker one, and every shade stays above a minimum brightness. Click a shade to filter the songs pane above.</p>
+<div class="fams" id="fams"></div>
+<p class="small muted" style="margin-top:14px">These are starting colours, adjustable in Settings. Genres the normaliser can't place get no colour and a dashed “No genre” label that invites you to set one.</p>
+</div></section>
+
+<section class="band alt" id="style"><div class="wrap grid">
+<div>
+<h2>Row style: stripe plus a soft tint</h2>
+<p>Try the three styles with the buttons above the songs pane. I recommend <strong>stripe plus tint</strong>:</p>
+<div class="facts">
+<div><b>Stripe + tint (recommended)</b>A 5px full-colour stripe shows the exact shade, and a 10–14% tint makes blocks of a genre visible when scrolling. Text contrast stays almost unchanged.</div>
+<div><b>Full tint</b>This is closest to what you described and is the most striking. Above about 25%, though, light text on yellow and pink rows gets hard to read, and the selected row is harder to find.</div>
+<div><b>Label only</b>The calmest option, but you lose the at-a-glance blocks.</div>
+<div><b>Accessibility</b>Always show the genre name next to the colour. Brown, green and coral look alike to many colour-blind DJs.</div>
+</div>
+</div>
+<div class="win"><div class="pad">
+<h3>How it fits the current code</h3>
+<p class="small muted">The track row template in <code>ClientInit.tsx</code> (around line 7003, the <code>.row</code> with <code>track-select</code>) gets one inline variable and one class. Everything else is CSS in <code>globals.css</code>:</p>
+<pre style="overflow-x:auto;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px;font:13px/1.5 ui-monospace,Menlo,monospace;margin:0"><code style="background:none;padding:0">&lt;div class="row genre-tinted" style="--g:${genreColor(track)}"&gt;
+
+.row.genre-tinted { background:
+  color-mix(in srgb, var(--g) 12%, transparent); }
+.row.genre-tinted::before { content:""; position:absolute;
+  inset:0 auto 0 0; width:5px; background:var(--g); }</code></pre>
+</div></div>
+</div></section>
+
+<section class="band" id="normalise"><div class="wrap grid">
+<div>
+<h2>Cleaning messy tags into genres</h2>
+<p>Genre tags are free text. A short ordered list of rules turns them into the palette's sub-genres, with specific rules first so “Trap” never falls through to “Hip hop”. Type any tag to see where it lands.</p>
+<div class="facts">
+<div><b>Where</b>A new <code>src/lib/genres.ts</code> holding the rules and the palette, shared by the API and the UI.</div>
+<div><b>Your rules</b>Settings can add custom mappings (“Jersey club → House”) that run before the built-in ones.</div>
+</div>
+</div>
+<div class="win"><div class="pad norm">
+<label for="rawtag" class="small muted">Raw genre tag</label>
+<input type="text" id="rawtag" value="Hip-Hop/Rap; Trap" autocomplete="off">
+<div class="out" id="normout" aria-live="polite"></div>
+<div class="chips" id="normex" aria-label="Example tags"></div>
+</div></div>
+</div></section>
+
+<section class="band alt" id="build-genre"><div class="wrap grid">
+<div>
+<h2>Genre build plan: about a week</h2>
+<p>This is my estimate for someone who knows the codebase. The tag reading and the colours are small changes. Most of the time goes into tuning the normaliser rules against your real library.</p>
+</div>
+<div class="steps">
+<div class="step"><div><h3>Store it</h3><p>Add <code>genre_raw</code> and <code>genre_override</code> columns to both schemas (the migration lists in <code>src/lib/db.ts</code> and <code>dj_assist/db.py</code>).</p></div></div>
+<div class="step"><div><h3>Read it at scan time</h3><p>Save mutagen's <code>genre</code> value in the scanner. Add a fast “Re-read tags” job for the existing library that reads tags only and doesn't decode audio.</p></div></div>
+<div class="step"><div><h3>Normalise and colour</h3><p>Add <code>src/lib/genres.ts</code> with the rules and palette, and return <code>effective_genre</code> and <code>genre_color</code> from <code>/api/tracks</code>.</p></div></div>
+<div class="step"><div><h3>Show it</h3><p>Add the row stripe and tint, a genre label, a genre filter chip (this fits saved smart filters, proposal 10), and an override in the detail pane and right-click menu.</p></div></div>
+<div class="step"><div><h3>Fill the gaps (optional)</h3><p>Use Spotify artist genres for tracks with no tag or only “Electronic”, and add recolouring in Settings.</p></div></div>
+</div>
+</div></section>
+
+<section class="band" id="dj"><div class="wrap">
+<h2>DJ mode: the core of it runs in Electron today</h2>
+<p>This demo uses the same Web Audio building blocks an in-app DJ mode would: two decks, a tempo fader, bass kill, sync and an equal-power crossfader. The beats are synthesised in the page instead of real tracks. Press Play on both decks, hear them drift apart, then press Sync on deck B.</p>
+<div class="win" style="margin-top:16px">
+<div class="dj">
+<div class="deck" id="deckA"></div>
+<div class="mix">
+<div><div class="lbl"><span>Phase</span><span id="phasetxt">—</span></div><div class="phase"><i id="phasei"></i></div></div>
+<div><div class="lbl"><span>A</span><span>Crossfader</span><span>B</span></div><input type="range" id="xf" min="0" max="100" value="50" aria-label="Crossfader"></div>
+<div><div class="lbl"><span>Master</span><span id="mvtxt">60%</span></div><input type="range" id="mv" min="0" max="100" value="60" aria-label="Master volume"></div>
+<button id="stopall">Stop both</button>
+</div>
+<div class="deck" id="deckB"></div>
+</div>
+<p class="djnote">Sound plays only after you press Play. The demo uses a lookahead scheduler, which is the same timing approach a real deck needs for loops and cue points.</p>
+</div>
+</div></section>
+
+<section class="band alt" id="levels"><div class="wrap">
+<h2>Effort by level</h2>
+<p>These are estimates for one developer who knows the codebase. Each level builds on the one before, so you can stop after any of them.</p>
+<div class="lv" id="lv"></div>
+</div></section>
+
+<section class="band" id="pieces"><div class="wrap">
+<h2>Technical pieces and how hard each one is</h2>
+<p>None of these needs native code. A few are genuinely hard: tight sync, a separate headphone output, and never dropping audio while the rest of the app works.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Piece</th><th>How</th><th>Difficulty</th></tr></thead><tbody id="pc"></tbody></table></div>
+</div></section>
+
+<section class="band alt" id="risks"><div class="wrap">
+<h2>Risks to weigh before committing</h2>
+<div class="risk" id="rk"></div>
+<p style="margin-top:20px"><strong>Recommendation:</strong> build Level 1 next to the Set Builder upgrade, because hearing the transitions you've planned is something no export gives you. Keep export (proposal 4) as the route for gigs. Revisit Level 2 once Level 1 shows how much DJs use it, possibly as a Pro feature since the app already has free and Pro builds.</p>
+</div></section>
+
+<footer>Companion to “DJ Assist UI/UX proposals” · colours and tracks are suggestions and invented samples · effort figures are estimates</footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* palette: family -> sub-genres */
+const FAM=[
+{f:'Hip hop',hint:'browns',subs:[['Hip hop','#a0673f'],['Boom bap','#c79a68'],['Trap','#8a3f1c'],['Drill','#6e5546']]},
+{f:'R&B & soul',hint:'rose',subs:[['R&B','#b0577a'],['Soul','#c98197'],['Neo soul','#934865']]},
+{f:'House',hint:'blues',subs:[['House','#3b7be0'],['Deep house','#2d5bb3'],['Tech house','#5aa0ff'],['Afro house','#2f93b5']]},
+{f:'Techno',hint:'steel',subs:[['Techno','#6b7487'],['Melodic techno','#7d73b0'],['Hard techno','#9aa3b5']]},
+{f:'Trance',hint:'violets',subs:[['Trance','#9256d6'],['Progressive','#7458c0'],['Psytrance','#c25ad8']]},
+{f:'Drum & bass',hint:'greens',subs:[['Drum & bass','#3fa354'],['Liquid','#5fc08a'],['Jungle','#2f8240']]},
+{f:'Bass & garage',hint:'lime / teal',subs:[['Dubstep','#9cbc2f'],['Bass house','#bfcf4f'],['UK garage','#2fa89c']]},
+{f:'Disco & funk',hint:'golds',subs:[['Disco','#d4a22f'],['Nu-disco','#e3bd55'],['Funk','#b8862a']]},
+{f:'Latin & Afro',hint:'corals',subs:[['Reggaeton','#d9503f'],['Afrobeats','#c9432f'],['Amapiano','#e3766a']]},
+{f:'Pop',hint:'pinks',subs:[['Pop','#e05a9c'],['Dance pop','#f07ab6']]},
+{f:'Ambient & downtempo',hint:'sage',subs:[['Ambient','#7fa395'],['Downtempo','#6a8c7f']]}
+];
+const COLOR={};FAM.forEach(F=>F.subs.forEach(([n,c])=>COLOR[n]={c,f:F.f}));
+
+/* ordered rules: specific first */
+const RULES=[
+[/\btrap\b|phonk/,'Trap'],[/drill/,'Drill'],[/boom ?-?bap/,'Boom bap'],[/hip ?-?hop|\brap\b/,'Hip hop'],
+[/neo ?-?soul/,'Neo soul'],[/\br ?(&|and|n|'n') ?b\b|\brnb\b/,'R&B'],[/\bsoul\b/,'Soul'],
+[/bass ?house/,'Bass house'],[/deep ?house/,'Deep house'],[/tech ?-?house/,'Tech house'],[/afro ?-?house/,'Afro house'],[/progressive ?house/,'House'],
+[/melodic (house (&|and) )?techno/,'Melodic techno'],[/hard ?techno|industrial techno/,'Hard techno'],[/techno/,'Techno'],[/\bhouse\b/,'House'],
+[/psy/,'Psytrance'],[/progressive/,'Progressive'],[/trance/,'Trance'],
+[/liquid/,'Liquid'],[/jungle/,'Jungle'],[/drum ?(and|&|n|'n') ?bass|\bdnb\b|\bd&b\b/,'Drum & bass'],
+[/dubstep|riddim/,'Dubstep'],[/uk ?garage|\bukg\b|2 ?-?step|speed garage/,'UK garage'],
+[/nu ?-?disco/,'Nu-disco'],[/disco/,'Disco'],[/funk/,'Funk'],
+[/reggaeton|dembow|latin/,'Reggaeton'],[/amapiano/,'Amapiano'],[/afro ?-?beats?|afrobeat|afro ?pop/,'Afrobeats'],
+[/dance ?-?pop|electro ?pop/,'Dance pop'],[/\bpop\b/,'Pop'],
+[/ambient/,'Ambient'],[/downtempo|chill ?out|lo ?-?fi|trip ?-?hop/,'Downtempo']
+];
+const BROAD=/^(electronic|electronica|dance|edm|club|other|misc|various|unknown|music)$/;
+function normalise(raw){
+  const parts=String(raw||'').toLowerCase().split(/[;,|]/).map(s=>s.trim()).filter(Boolean);
+  if(!parts.length)return {g:null,why:'Empty tag'};
+  for(const [re,g] of RULES)for(const p of parts)if(re.test(p))return {g,why:`“${p}” matched ${g}`};
+  if(parts.every(p=>BROAD.test(p)))return {g:null,why:'Too broad. Fall back to Spotify artist genres, or ask.'};
+  return {g:null,why:'No rule matched. Add a custom mapping in Settings.'};
+}
+
+/* songs */
+const SONGS=[
+['Kilo Banks','Corner Light','Hip-Hop/Rap',92,'4A','3:41'],
+['Ezra Vane','Smoke Signal','Trap Music',140,'9A','2:58'],
+['Dusty Fingers','Crates','boom bap',90,'6A','3:22'],
+['Southpaw K','Pressure','UK Drill',142,'2A','3:05'],
+['Lyra June','Slow Burn','R&B/Soul',98,'10A','3:47'],
+['Nightglass','Low Orbit','Deep House',122,'8A','6:12'],
+['Halden','Copperhead','Tech House',126,'11A','7:02'],
+['Mara Venn','Signal Lost','Melodic House & Techno',124,'9A','6:48'],
+['Rift Theory','Heliostat','Techno (Peak Time / Driving)',130,'12B','6:21'],
+['Odessa Lane','Afterlight','Trance',136,'1B','5:40'],
+['Tessel','Overpass','Drum & Bass',174,'5A','5:12'],
+['Gold Coast Hi-Fi','Sunday Glide','Nu Disco / Disco',118,'3B','6:05'],
+['Mira Sol','Calor','Reggaeton',95,'7A','3:18'],
+['Kaya Obi','Log Drum Sunday','Amapiano',113,'5B','6:40'],
+['Vey','Static Bloom','Electronic',130,'2A','6:58']
+];
+let filt=null,selRow=0;
+function renderSongs(){
+  $('songs').innerHTML=SONGS.map((s,i)=>{
+    const n=normalise(s[2]),c=n.g?COLOR[n.g].c:'transparent';
+    const hide=filt&&n.g!==filt?' hide':'';
+    return `<div class="song${i===selRow?' sel':''}${hide}" style="--g:${c}" data-i="${i}" tabindex="0" title="Raw tag: ${esc(s[2])}">
+<div class="art">${esc(s[4])}</div>
+<div class="tt">${esc(s[1])}<small>${esc(s[0])}</small></div>
+<div class="gcell">${n.g?`<span class="pill">${esc(n.g)}</span>`:'<span class="pill none">No genre</span>'}<small class="muted" style="display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s[2])}</small></div>
+<div class="num">${s[3]}</div><div class="num k">${esc(s[4])}</div></div>`}).join('');
+  const shown=filt?SONGS.filter(s=>normalise(s[2]).g===filt).length:SONGS.length;
+  $('songsfoot').innerHTML=filt?`Showing ${shown} ${esc(filt)} track${shown===1?'':'s'} · <button id="clearf" style="min-height:30px;padding:2px 10px;font-size:13px">Show all</button>`:'Click a row to select it. The orange selection outline must still stand out on every genre.';
+}
+$('songs').addEventListener('click',e=>{const r=e.target.closest('.song');if(r){selRow=+r.dataset.i;renderSongs();$('songs').querySelector(`[data-i="${selRow}"]`)?.focus()}});
+$('songs').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){const r=e.target.closest('.song');if(r){e.preventDefault();r.click()}}});
+document.querySelector('.seg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('.seg button').forEach(x=>x.classList.toggle('on',x===b));$('songs').className='songs v-'+b.dataset.v});
+$('tint').addEventListener('input',e=>{$('songs').style.setProperty('--tint',e.target.value+'%')});
+$('songsfoot').addEventListener('click',e=>{if(e.target.id==='clearf'){filt=null;renderSongs();renderFams()}});
+
+function renderFams(){
+  $('fams').innerHTML=FAM.map(F=>`<div class="fam"><h3>${esc(F.f)}<span>${F.hint}</span></h3>${F.subs.map(([n,c])=>`<button class="sw${filt===n?' on':''}" data-g="${esc(n)}" aria-pressed="${filt===n}"><i style="background:${c}"></i>${esc(n)}<small>${c}</small></button>`).join('')}</div>`).join('');
+}
+$('fams').addEventListener('click',e=>{const b=e.target.closest('.sw');if(!b)return;filt=filt===b.dataset.g?null:b.dataset.g;renderFams();renderSongs();$('songs-pane').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'})});
+
+/* normaliser demo */
+function renderNorm(){
+  const n=normalise($('rawtag').value);
+  $('normout').innerHTML=n.g?`<i style="background:${COLOR[n.g].c}"></i><div><strong>${esc(n.g)}</strong> <span class="muted">· ${esc(COLOR[n.g].f)} family</span><br><span class="small muted">${esc(n.why)}</span></div>`:`<i style="border:1px dashed var(--line)"></i><div><strong>No genre</strong><br><span class="small muted">${esc(n.why)}</span></div>`;
+}
+const EX=['Hip-Hop/Rap; Trap','Rap','Phonk','Melodic House & Techno','Techno (Raw / Deep / Hypnotic)','Drum n Bass','Electronic','R&B','Afro House','UKG','Lo-Fi Hip Hop','Bass House'];
+$('normex').innerHTML=EX.map(x=>`<button>${esc(x)}</button>`).join('');
+$('normex').addEventListener('click',e=>{const b=e.target.closest('button');if(b){$('rawtag').value=b.textContent;renderNorm()}});
+$('rawtag').addEventListener('input',renderNorm);
+
+/* levels, pieces, risks */
+const LV=[
+['Level 1 · Transition preview','2–3 weeks',3,['Play the last 30 seconds of a track blended into the next one, straight from a playlist','Tempo-matched with key lock (playbackRate plus preservesPitch), fixed-length crossfade','Uses BPM and the waveforms you already have. No decks, no controller','Fits the free build and the set builder; this is the part competing apps lack in prep']],
+['Level 2 · Two-deck practice mode','2–3 months',11,['Two decks, play/cue, tempo fader, sync, 3-band EQ and filter, crossfader','Beatgrids stored at analysis time, scrolling zoomed waveforms with beat markers','Hot cues and beat loops, mix recording to a file','Keyboard and mouse control, plus “MIDI learn” for any controller']],
+['Level 3 · Ready to play a gig','6+ months, ongoing',26,['Separate headphone output through an audio interface, low-latency audio settings','Ready-made mappings for popular controllers, jog wheels and scratching (needs AudioWorklet)','Higher-quality time-stretch, effects, crash-proof audio isolated from the rest of the UI','Testing on many audio devices. Ongoing support as controllers and macOS change']]
+];
+$('lv').innerHTML=LV.map(l=>`<div class="r"><div><h3>${l[0]}</h3><div class="wk">${l[1]}</div><div class="track" aria-hidden="true"><i style="width:${l[2]/26*100}%"></i></div></div><ul>${l[3].map(x=>`<li>${x}</li>`).join('')}</ul></div>`).join('');
+
+const PC=[
+['Decks and mixer','Web Audio <code>GainNode</code> and <code>BiquadFilterNode</code> for volume, EQ, filter and an equal-power crossfader, as in the demo above.',1],
+['Tempo with key lock','Chromium time-stretches an <code>&lt;audio&gt;</code> element when <code>playbackRate</code> changes and <code>preservesPitch</code> is on. That’s good enough for ±8%. Better quality means a WASM library: SoundTouch (LGPL) or Rubber Band (GPL or paid licence).',1],
+['Beatgrid','<code>dj_assist/analyzer.py</code> already calls <code>librosa.beat.beat_track</code> but keeps only the tempo. Also store the beat positions and first downbeat, and let the user nudge the grid.',2],
+['Sync and phase lock','Set the rate from the BPM ratio, align the next beats using the beatgrids, and correct drift continuously. Easy to demo, hard to make rock-solid.',3],
+['Hot cues and loops','Store cue points per track. A sample-accurate loop needs the decoded <code>AudioBuffer</code> rather than an <code>&lt;audio&gt;</code> element.',2],
+['Headphone pre-listen','A second output device through <code>AudioContext.setSinkId</code> (in Electron 41), or channels 3–4 of an audio interface. Handling devices and clock drift is the hard part.',3],
+['Waveforms','Reuse <code>/api/tracks/[id]/waveform</code>, drawn zoomed and scrolling at 60fps on canvas with beat markers.',2],
+['MIDI controllers','Web MIDI works in Electron once a permission handler is added. Each controller needs a mapping, so start with “MIDI learn”.',2],
+['Recording the mix','A <code>MediaStreamAudioDestinationNode</code> feeding <code>MediaRecorder</code>, saved through the main process.',1],
+['Cloud tracks','Load a deck only from a fully cached local copy (the cloud cache already exists). Never stream mid-set.',1],
+['Audio never drops','Keep heavy work off the audio path: scans stay in Python, and audio runs in an AudioWorklet or a dedicated window. Splitting <code>ClientInit.tsx</code> (proposal 11) helps a lot.',3]
+];
+const DL=['','<span class="diff d1">Easy</span>','<span class="diff d2">Medium</span>','<span class="diff d3">Hard</span>'];
+$('pc').innerHTML=PC.map(p=>`<tr><td><strong>${p[0]}</strong></td><td>${p[1]}</td><td>${DL[p[2]]}</td></tr>`).join('');
+
+const RK=[
+['Crowded field','Rekordbox, Serato and Traktor are mature, and Mixxx is free and open source. A basic two-deck mode won’t win DJs over on its own; the set planning around it might.'],
+['Licences','Spotify tracks can’t be mixed (the app only uses Spotify metadata anyway). Rubber Band is GPL unless you buy a licence. Mixxx code is GPL and can’t be copied into a closed app.'],
+['Trust on stage','One audio dropout in a live set costs more goodwill than any feature earns. Level 3 is a reliability project more than a feature project.'],
+['Codebase load','DJ mode adds a real-time subsystem to an 11k-line UI file. Do the module split first or alongside it.']
+];
+$('rk').innerHTML=RK.map(r=>`<div><b>${r[0]}</b><p>${r[1]}</p></div>`).join('');
+
+/* ---- DJ demo ---- */
+const DECKS={A:{name:'Deck A',base:124,pitch:0,bass:[55,55,65.41,49],color:'#3b7be0'},B:{name:'Deck B',base:128,pitch:0,bass:[61.74,61.74,73.42,55],color:'#a0673f'}};
+for(const [id,d] of Object.entries(DECKS)){
+  d.id=id;d.playing=false;d.next=0;d.beat=0;d.queue=[];d.angle=0;d.kill=false;
+  $('deck'+id).innerHTML=`<h3>${d.name}<span>${id==='A'?'Deep house':'Hip hop'} loop</span></h3>
+<div class="plat"><i id="pl${id}"></i></div>
+<div class="bpm"><span id="bpm${id}">${d.base.toFixed(1)}</span><small>BPM · <span id="pt${id}">±0.0%</span></small></div>
+<div class="beats" id="bt${id}"><i></i><i></i><i></i><i></i></div>
+<div class="row2"><button id="play${id}">Play</button>${id==='B'?'<button id="sync">Sync to A</button>':''}</div>
+<div><div class="lbl"><span>Tempo</span><span>−8% … +8%</span></div><input type="range" id="pitch${id}" min="-8" max="8" step="0.1" value="0" aria-label="${d.name} tempo"></div>
+<button id="kill${id}">Bass kill</button>`;
+}
+let ctx=null,master,noise;
+const bpmOf=d=>d.base*(1+d.pitch/100);
+function initAudio(){
+  if(ctx)return;
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  master=ctx.createGain();master.gain.value=.6*.7;master.connect(ctx.destination);
+  noise=ctx.createBuffer(1,ctx.sampleRate*.2,ctx.sampleRate);const ch=noise.getChannelData(0);for(let i=0;i<ch.length;i++)ch[i]=Math.random()*2-1;
+  for(const d of Object.values(DECKS)){
+    d.xf=ctx.createGain();d.xf.connect(master);
+    d.low=ctx.createBiquadFilter();d.low.type='lowshelf';d.low.frequency.value=180;d.low.gain.value=d.kill?-40:0;d.low.connect(d.xf);
+  }
+  applyXf();
+  setInterval(tick,25);
+}
+function kick(d,t){const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.setValueAtTime(150,t);o.frequency.exponentialRampToValueAtTime(42,t+.12);g.gain.setValueAtTime(1,t);g.gain.exponentialRampToValueAtTime(.001,t+.3);o.connect(g);g.connect(d.low);o.start(t);o.stop(t+.32)}
+function hat(d,t,v){const s=ctx.createBufferSource(),f=ctx.createBiquadFilter(),g=ctx.createGain();s.buffer=noise;f.type='highpass';f.frequency.value=7000;g.gain.setValueAtTime(v,t);g.gain.exponentialRampToValueAtTime(.001,t+.05);s.connect(f);f.connect(g);g.connect(d.low);s.start(t);s.stop(t+.06)}
+function bass(d,t,fr,len){const o=ctx.createOscillator(),f=ctx.createBiquadFilter(),g=ctx.createGain();o.type='sawtooth';o.frequency.value=fr;f.type='lowpass';f.frequency.value=320;g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.32,t+.01);g.gain.exponentialRampToValueAtTime(.001,t+len);o.connect(f);f.connect(g);g.connect(d.low);o.start(t);o.stop(t+len+.02)}
+function schedule(d,t,b){
+  const p=60/bpmOf(d);
+  kick(d,t);
+  if(d.id==='A'){hat(d,t+p/2,.35);bass(d,t+p/2,d.bass[b%4],p*.45)}
+  else{hat(d,t+p/4,.15);hat(d,t+p/2,.3);hat(d,t+p*.75,.15);if(b%2===0)bass(d,t,d.bass[b%4],p*.9)}
+  d.queue.push({t,b});if(d.queue.length>16)d.queue.shift();
+}
+function tick(){
+  for(const d of Object.values(DECKS)){
+    if(!d.playing)continue;
+    while(d.next<ctx.currentTime+.12){schedule(d,d.next,d.beat);d.next+=60/bpmOf(d);d.beat++}
+  }
+}
+function lastBeat(d){const now=ctx.currentTime;let l=null;for(const q of d.queue)if(q.t<=now)l=q;return l}
+function setPlay(d,on){
+  initAudio();if(ctx.state==='suspended')ctx.resume();
+  d.playing=on;$('play'+d.id).textContent=on?'Pause':'Play';$('play'+d.id).classList.toggle('on',on);
+  if(on){d.next=ctx.currentTime+.06;d.queue=[]}
+}
+function updDeck(d){$('bpm'+d.id).textContent=bpmOf(d).toFixed(1);$('pt'+d.id).textContent=(d.pitch>=0?'+':'−')+Math.abs(d.pitch).toFixed(1)+'%';$('pitch'+d.id).value=d.pitch}
+for(const d of Object.values(DECKS)){
+  $('play'+d.id).addEventListener('click',()=>setPlay(d,!d.playing));
+  $('pitch'+d.id).addEventListener('input',e=>{d.pitch=+e.target.value;updDeck(d)});
+  $('kill'+d.id).addEventListener('click',e=>{d.kill=!d.kill;e.target.classList.toggle('on',d.kill);if(ctx)d.low.gain.setTargetAtTime(d.kill?-40:0,ctx.currentTime,.01)});
+}
+$('sync').addEventListener('click',()=>{
+  const A=DECKS.A,B=DECKS.B;
+  B.pitch=Math.max(-8,Math.min(8,+(((bpmOf(A)/B.base)-1)*100).toFixed(2)));updDeck(B);
+  if(ctx&&A.playing&&B.playing){B.next=A.next;B.beat=A.beat}
+  $('sync').classList.add('on');setTimeout(()=>$('sync').classList.remove('on'),600);
+});
+$('stopall').addEventListener('click',()=>{for(const d of Object.values(DECKS))if(d.playing)setPlay(d,false)});
+function applyXf(){if(!ctx)return;const x=$('xf').value/100;DECKS.A.xf.gain.setTargetAtTime(Math.cos(x*Math.PI/2),ctx.currentTime,.02);DECKS.B.xf.gain.setTargetAtTime(Math.sin(x*Math.PI/2),ctx.currentTime,.02)}
+$('xf').addEventListener('input',applyXf);
+$('mv').addEventListener('input',e=>{$('mvtxt').textContent=e.target.value+'%';if(master)master.gain.setTargetAtTime(e.target.value/100*.7,ctx.currentTime,.02)});
+
+const still=matchMedia('(prefers-reduced-motion: reduce)');
+let lastT=performance.now();
+function frame(now){
+  const dt=(now-lastT)/1000;lastT=now;
+  if(ctx){
+    for(const d of Object.values(DECKS)){
+      const l=d.playing?lastBeat(d):null;
+      $('bt'+d.id).querySelectorAll('i').forEach((el,i)=>{el.classList.toggle('lit',!!l&&l.b%4===i);el.classList.toggle('one',!!l&&i===0)});
+      if(d.playing&&!still.matches){d.angle=(d.angle+dt*bpmOf(d)/60*90)%360;$('pl'+d.id).style.transform=`rotate(${d.angle}deg)`}
+    }
+    const A=DECKS.A,B=DECKS.B;
+    if(A.playing&&B.playing){
+      const la=lastBeat(A),lb=lastBeat(B);
+      if(la&&lb){
+        const pa=60/bpmOf(A);let diff=((lb.t-la.t)/pa)%1;if(diff>.5)diff-=1;if(diff<-.5)diff+=1;
+        const ms=Math.round(diff*pa*1000),drift=Math.abs(bpmOf(A)-bpmOf(B));
+        $('phasei').style.left=(50+diff*90)+'%';
+        $('phasei').style.background=Math.abs(ms)<15&&drift<.05?'var(--good)':Math.abs(ms)<45?'var(--ok)':'var(--bad)';
+        $('phasetxt').textContent=drift<.05&&Math.abs(ms)<15?'Locked':`${ms>0?'+':''}${ms} ms · Δ ${drift.toFixed(1)} BPM`;
+      }
+    }else{$('phasetxt').textContent='Play both decks';$('phasei').style.left='50%';$('phasei').style.background='var(--muted)'}
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+renderSongs();renderFams();renderNorm();
+}
+</script>
+</body>
+</html>
