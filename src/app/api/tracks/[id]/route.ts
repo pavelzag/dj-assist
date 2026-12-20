@@ -6,6 +6,7 @@ import { getRecommendedNextTracks, type RecommendationIntent } from '@/lib/analy
 import { resolveWorkingPython } from '@/lib/scan';
 import { googleFeaturesEnabled } from '@/lib/app-flavor';
 import { isCloudTrackPath } from '@/lib/cloud-source';
+import { pushTrackGenres } from '@/lib/server-genres';
 
 export const runtime = 'nodejs';
 
@@ -152,6 +153,13 @@ export async function PATCH(
       source_preference: sourcePreference,
     };
     await Promise.all(groupIds.map((id) => updateTrackMetadata(id, patch)));
+    if (body.genre_override !== undefined) {
+      // Keep the remote server in step with the local edit. Best effort: the
+      // edit is already saved locally and the next full sync retries.
+      void pushTrackGenres(groupIds).catch((error) => {
+        console.warn(`[genre-sync] push failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
     if (
       body.album_art_url !== undefined ||
       body.album_art_source !== undefined ||

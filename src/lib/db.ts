@@ -938,6 +938,68 @@ export function listGenreLookupCandidates(): Array<{ id: number; artist: string;
     .map((row) => ({ id: Number(row.id), artist: String(row.artist ?? ''), title: String(row.title ?? ''), path: String(row.path ?? '') }));
 }
 
+export type GenreSyncRow = {
+  id: number;
+  client_track_id: string;
+  file_hash: string | null;
+  genre: string | null;
+  genre_override: string | null;
+  genre_lookup: string | null;
+};
+
+function toGenreSyncRow(row: Record<string, unknown>): GenreSyncRow {
+  const text = (value: unknown) => (value == null || String(value) === '' ? null : String(value));
+  return {
+    id: Number(row.id),
+    // Same id the scanner uploads: file hash, falling back to the path.
+    client_track_id: String(row.file_hash || row.path || row.id),
+    file_hash: text(row.file_hash),
+    genre: text(row.genre),
+    genre_override: text(row.genre_override),
+    genre_lookup: text(row.genre_lookup),
+  };
+}
+
+/** Tracks that carry any genre data, in the shape the server genre sync expects. */
+export function listGenreSyncRows(ids?: number[]): GenreSyncRow[] {
+  if (ids && ids.length === 0) return [];
+  const where = ids ? `id IN (${ids.map(() => '?').join(',')})` : '(genre IS NOT NULL AND genre <> \'\') OR genre_override IS NOT NULL OR genre_lookup IS NOT NULL';
+  return queryAll<Record<string, unknown>>(
+    `SELECT id, path, file_hash, genre, genre_override, genre_lookup FROM tracks WHERE ${where}`,
+    ...(ids ?? []),
+  ).map(toGenreSyncRow);
+}
+
+/**
+ * Fill genre gaps from the server without touching anything the user set here:
+ * the local override and lookup win; the file's own tag is never replaced.
+ * Returns how many tracks changed.
+ */
+export function applyServerGenres(
+  genres: Array<{ file_hash: string; genre_override: string | null; genre_lookup: string | null }>,
+): number {
+  if (!genres.length) return 0;
+  const byHash = new Map(genres.map((entry) => [entry.file_hash, entry]));
+  let changed = 0;
+  transaction(() => {
+    for (const row of queryAll<Record<string, unknown>>(
+      "SELECT id, file_hash, genre_override, genre_lookup FROM tracks WHERE file_hash IS NOT NULL AND file_hash <> ''",
+    )) {
+      const remote = byHash.get(String(row.file_hash));
+      if (!remote) continue;
+      const wantOverride = row.genre_override == null && remote.genre_override;
+      const wantLookup = row.genre_lookup == null && remote.genre_lookup;
+      if (!wantOverride && !wantLookup) continue;
+      execute(
+        'UPDATE tracks SET genre_override = COALESCE(genre_override, ?), genre_lookup = COALESCE(genre_lookup, ?) WHERE id = ?',
+        remote.genre_override, remote.genre_lookup, Number(row.id),
+      );
+      changed += 1;
+    }
+  });
+  return changed;
+}
+
 /** Tracks with no genre to show at all (after override, tag and lookup). */
 export function countTracksWithoutGenre(): number {
   return queryAll<{ genre: string | null; genre_override: string | null; genre_lookup: string | null }>(

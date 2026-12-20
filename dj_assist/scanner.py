@@ -342,6 +342,10 @@ def _serialize_track_for_server(track_data: dict, client_track_id: str) -> dict:
         "file_mtime": track_data.get("file_mtime"),
         "effective_bpm": track_data.get("bpm") or track_data.get("spotify_tempo"),
         "effective_key": track_data.get("key") or track_data.get("spotify_key") or track_data.get("key_numeric"),
+        # Genre fields are only sent when known; the server keeps its value otherwise.
+        "genre": track_data.get("genre") or None,
+        "genre_override": track_data.get("genre_override") or None,
+        "genre_lookup": track_data.get("genre_lookup") or None,
         # Server-side ingestion expects artwork_* fields (with album_art_* aliases).
         # Embedded data URIs must be externalized before sync; otherwise Postgres stores the blob itself.
         "artwork_url": album_art_url,

@@ -12272,6 +12272,28 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       selectedSourceIndicatorEl.removeAttribute('data-source');
       selectedSourceIndicatorEl.textContent = '';
     });
+    const quickSyncGenresBtn = document.getElementById('quick-sync-genres-btn') as HTMLButtonElement | null;
+    quickSyncGenresBtn?.addEventListener('click', async () => {
+      quickSyncGenresBtn.disabled = true;
+      const toastKey = 'genre-sync';
+      try {
+        const res = await fetch('/api/genres/sync', { method: 'POST' });
+        const body = await res.json().catch(() => null) as { ok?: boolean; pushed?: number; pulled?: number; skipped?: string; error?: string } | null;
+        if (body?.ok) {
+          showToast(`Genres synced: ${body.pushed ?? 0} sent, ${body.pulled ?? 0} updated from the server.`, 'success', undefined, { toastKey });
+          if ((body.pulled ?? 0) > 0) await loadTracks(searchEl.value.trim());
+        } else if (body?.skipped) {
+          showToast(`Genre sync skipped: ${body.skipped}. Turn on server sync and sign in with Google.`, 'warning', undefined, { toastKey });
+        } else {
+          showToast(`Genre sync failed: ${body?.error ?? res.statusText}`, 'error', undefined, { toastKey });
+        }
+      } catch (error) {
+        showToast(`Genre sync failed: ${error instanceof Error ? error.message : String(error)}`, 'error', undefined, { toastKey });
+      } finally {
+        quickSyncGenresBtn.disabled = false;
+      }
+    });
+
     quickAnalyzeAllArtworkBtn?.addEventListener('click', () => {
       analyzeAllArtworkFromLoadedTracks();
     });

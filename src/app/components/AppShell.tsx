@@ -31,6 +31,7 @@ export default async function AppShell({
               <button type="button" className="btn" id="quick-choose-folder-btn">Add Music</button>
               <span className="scan-status" id="scan-status">Idle</span>
               <span className="genre-lookup-status" id="genre-lookup-status" role="status" aria-live="polite" hidden />
+              <button type="button" className="btn secondary" id="quick-sync-genres-btn" title="Sync genres with the remote server">Sync Genres</button>
               <button type="button" className="btn" id="quick-start-scan-btn">Start Scan</button>
               <button type="button" className="btn secondary" id="quick-analyze-all-artwork-btn">Analyze All Artwork</button>
               <div className="scan-progress compact" id="scan-progress">
