@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import type { PlatformAdapter } from './platform';
 import { matchesGenreFilter, matchesKeyFilter, matchesTrackSearchQuery } from '@/lib/track-search';
 import { appFlavor as resolveAppFlavor } from '@/lib/app-flavor';
-import { compatibleKeys, toCamelot } from '@/lib/camelot';
+import { bpmCompatibility, compatibleKeys, keyCompatibility, toCamelot } from '@/lib/camelot';
 import { GENRE_FAMILIES, KNOWN_GENRES, defaultGenreColor, setGenreColorOverrides } from '@/lib/genres';
 import { GENRE_DISPLAY_MODES, applyGenreRowStyle, genreColorStyle, genreFilterParts, genrePillMarkup, parseGenreDisplayMode, trackGenreInfo, trackGenreLabel, type GenreDisplayMode, applySeamNeighbours } from './features/genre-ui';
 import { flowBpm, flowKey, mountSetFlowChart, pickBridgeTrack, summarizeFlow, transitionBadgeMarkup } from './features/set-flow';
@@ -184,6 +184,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     const activityScanLogCollapsedKey = 'dj-assist-activity-scan-log-collapsed';
     const frontendLogCollapsedKey = 'dj-assist-frontend-log-collapsed';
     type Preferences = {
+      rowEffects: boolean;
       autoplayOnSelect: boolean;
       loadLibraryOnStartup: boolean;
       defaultListDensity: 'comfortable' | 'compact';
@@ -206,6 +207,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       theme: ThemePreference;
     };
     const defaultPreferences: Preferences = {
+      rowEffects: true,
       autoplayOnSelect: true,
       loadLibraryOnStartup: true,
       defaultListDensity: 'comfortable',
@@ -484,6 +486,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       try {
         const parsed = JSON.parse(value) as Partial<Preferences>;
         return {
+          rowEffects: parsed.rowEffects !== false,
           autoplayOnSelect: parsed.autoplayOnSelect !== false,
           loadLibraryOnStartup: parsed.loadLibraryOnStartup !== false,
           defaultListDensity: parsed.defaultListDensity === 'compact' ? 'compact' : 'comfortable',
@@ -4409,7 +4412,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           <span>BPM${getMult(track.id as number) !== 1 ? `<em class="mult-badge">${getMult(track.id as number) === 2 ? '×2' : '½×'}</em>` : ''}</span>
         </div>
       `);
-      if (preferences.listShowKey) metrics.push(`<div class="row-metric"><strong>${esc(track.effective_key ?? '--')}</strong><span>Key</span></div>`);
+      if (preferences.listShowKey) metrics.push(`<div class="row-metric"><strong><span class="compat-dot" aria-hidden="true"></span>${esc(track.effective_key ?? '--')}</strong><span>Key</span></div>`);
       if (preferences.listShowLength) metrics.push(`<div class="row-metric"><strong>${formatDuration(track.duration)}</strong><span>Length</span></div>`);
       if (preferences.listShowRecent && recentNewTrackIds.has(Number(track.id))) metrics.push(`<div class="row-metric row-metric-accent"><strong>New</strong><span>Added now</span></div>`);
       while (metrics.length < 3) metrics.push('<div class="row-metric row-metric-empty"></div>');
@@ -7076,7 +7079,123 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           <span>${trackSubtitleParts(track).join(' · ')}</span>
         </div>
         ${rowMetricTemplate(track)}
+        <div class="row-actions" role="group" aria-label="Quick actions">
+          <button type="button" class="row-action" data-action="play" title="Play" aria-label="Play">▶</button>
+          <button type="button" class="row-action" data-action="preview" title="Preview the drop (15s)" aria-label="Preview the drop">◔</button>
+          <button type="button" class="row-action" data-action="add" title="Add to playlist" aria-label="Add to playlist">＋</button>
+          <button type="button" class="row-action" data-action="more" title="More… (or right-click)" aria-label="More actions">⋯</button>
+        </div>
       `;
+    }
+
+    // ── Row effects: key/tempo dot and waveform ribbon ───────────────────────
+    function applyRowEffects() {
+      document.body.dataset.rowFx = preferences.rowEffects ? 'on' : 'off';
+    }
+
+    function compatibilityFor(track: Record<string, unknown>, reference: Record<string, unknown>) {
+      const keyScore = keyCompatibility(reference.effective_key, track.effective_key);
+      const bpmScore = bpmCompatibility(reference.effective_bpm, track.effective_bpm);
+      if (keyScore == null && bpmScore == null) return null;
+      const level = keyScore === 2 && (bpmScore ?? 0) >= 1 ? 'good' : (keyScore ?? 0) >= 1 || (bpmScore ?? 0) >= 1 ? 'ok' : 'none';
+      const keyText = keyScore == null ? 'key unknown' : keyScore === 2 ? 'key mixes smoothly' : keyScore === 1 ? 'key is workable' : 'key clashes';
+      const bpmText = bpmScore == null ? 'tempo unknown' : bpmScore === 2 ? 'tempo almost identical' : bpmScore === 1 ? 'tempo within 6%' : 'tempo differs by more than 6%';
+      return { level, reason: `Against the selected song: ${keyText} (${String(reference.effective_key ?? '?')} → ${String(track.effective_key ?? '?')}), ${bpmText}` };
+    }
+
+    function applyCompatDot(row: HTMLElement) {
+      const dot = row.querySelector<HTMLElement>('.compat-dot');
+      if (!dot) return;
+      const reference = activeTrack();
+      const track = trackById(Number(row.dataset.id));
+      const result = reference && track && Number(track.id) !== activeTrackId ? compatibilityFor(track, reference) : null;
+      if (result) {
+        dot.dataset.level = result.level;
+        dot.title = result.reason;
+      } else {
+        delete dot.dataset.level;
+        dot.removeAttribute('title');
+      }
+    }
+
+    type RowWavePeaks = { duration: number; peaks: Array<{ min: number; max: number }> };
+    const rowWaveCache = new Map<number, RowWavePeaks | 'loading' | 'failed'>();
+    let rowWaveRaf = 0;
+    let rowWaveLastRatio = -1;
+
+    function localAudioElement() {
+      return document.getElementById('local-audio') as HTMLAudioElement | null;
+    }
+
+    function drawRowWave(canvas: HTMLCanvasElement, data: RowWavePeaks, ratio: number) {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const { width, height } = canvas;
+      ctx.clearRect(0, 0, width, height);
+      const step = width / data.peaks.length;
+      const mid = height / 2;
+      data.peaks.forEach((peak, index) => {
+        const amplitude = Math.max(1.5, Math.max(Math.abs(peak.min), Math.abs(peak.max)) * mid);
+        ctx.fillStyle = index / data.peaks.length < ratio ? 'rgba(255,108,0,0.95)' : 'rgba(255,255,255,0.24)';
+        ctx.fillRect(index * step, mid - amplitude, Math.max(1, step * 0.62), amplitude * 2);
+      });
+      if (ratio > 0 && ratio < 1) {
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(Math.round(ratio * width) - 1, 0, 2, height);
+      }
+    }
+
+    function tickRowWave() {
+      rowWaveRaf = 0;
+      if (!preferences.rowEffects || activeTrackId == null) return;
+      const canvas = listEl.querySelector<HTMLCanvasElement>('.row.active .row-wave');
+      const data = rowWaveCache.get(activeTrackId);
+      if (!canvas || !data || typeof data === 'string') return;
+      const audio = localAudioElement();
+      const matches = audio && String(audio.dataset.trackId ?? '') === String(activeTrackId) && audio.duration > 0;
+      const ratio = matches ? Math.max(0, Math.min(1, audio!.currentTime / audio!.duration)) : 0;
+      if (Math.abs(ratio - rowWaveLastRatio) > 0.0005 || canvas.dataset.drawn !== String(activeTrackId)) {
+        drawRowWave(canvas, data, ratio);
+        rowWaveLastRatio = ratio;
+        canvas.dataset.drawn = String(activeTrackId);
+      }
+      if (matches && !audio!.paused) rowWaveRaf = requestAnimationFrame(tickRowWave);
+    }
+
+    function scheduleRowWave() {
+      if (!rowWaveRaf) rowWaveRaf = requestAnimationFrame(tickRowWave);
+    }
+
+    function ensureRowWave(row: HTMLElement) {
+      if (!preferences.rowEffects || !row.classList.contains('active')) return;
+      const trackId = Number(row.dataset.id);
+      if (!Number.isFinite(trackId)) return;
+      if (!row.querySelector('.row-wave')) {
+        const canvas = document.createElement('canvas');
+        canvas.className = 'row-wave';
+        canvas.width = 480;
+        canvas.height = 28;
+        canvas.title = 'Click to seek';
+        row.appendChild(canvas);
+      }
+      const cached = rowWaveCache.get(trackId);
+      if (cached === undefined) {
+        rowWaveCache.set(trackId, 'loading');
+        void fetch(`/api/tracks/${trackId}/waveform?width=160`)
+          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
+          .then((payload: { waveform?: { duration?: number; peaks?: Array<{ min: number; max: number }> } }) => {
+            const peaks = payload.waveform?.peaks;
+            const duration = Number(payload.waveform?.duration ?? 0);
+            if (!Array.isArray(peaks) || !peaks.length) throw new Error('no peaks');
+            rowWaveCache.set(trackId, { duration, peaks });
+            rowWaveLastRatio = -1;
+            scheduleRowWave();
+          })
+          .catch(() => rowWaveCache.set(trackId, 'failed'));
+      } else {
+        rowWaveLastRatio = -1;
+        scheduleRowWave();
+      }
     }
 
     function bindTrackRowEvents(row: HTMLElement) {
@@ -7192,6 +7311,8 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         const row = existingRows.get(key) ?? createTrackRowElement(track);
         updateTrackRowElement(row, track);
         applySeamNeighbours(row, rowsSource[index - 1], rowsSource[index + 1], preferences.genreDisplay);
+        applyCompatDot(row);
+        ensureRowWave(row);
         existingRows.delete(key);
         children.push(row);
       }
@@ -10141,6 +10262,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
           <section class="library-card">
             <div class="scan-log-head"><strong>Preferences</strong></div>
             <div class="preferences-list">
+              <label class="preference-row"><input id="pref-row-effects" type="checkbox" ${preferences.rowEffects ? 'checked' : ''} /><span>Row effects (hover motion, quick actions, key dots, waveform)</span></label>
               <label class="preference-row"><input id="pref-autoplay-on-select" type="checkbox" ${preferences.autoplayOnSelect ? 'checked' : ''} /><span>Autoplay when selecting tracks</span></label>
               <label class="preference-row"><input id="pref-load-library-on-startup" type="checkbox" ${preferences.loadLibraryOnStartup ? 'checked' : ''} /><span>Load existing library on startup</span></label>
               <label class="preference-row"><input id="pref-scan-progress-toasts" type="checkbox" ${preferences.scanProgressToasts ? 'checked' : ''} /><span>Show scan progress toasts</span></label>
@@ -10313,6 +10435,12 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
             album_art_review_notes: status === 'approved' ? 'manual approval from library review queue' : 'marked for manual cover review',
           });
         });
+      });
+      document.getElementById('pref-row-effects')?.addEventListener('change', (event) => {
+        preferences.rowEffects = (event.currentTarget as HTMLInputElement).checked;
+        savePreferences();
+        applyRowEffects();
+        renderList(tracks);
       });
       document.getElementById('pref-autoplay-on-select')?.addEventListener('change', (event) => {
         preferences.autoplayOnSelect = (event.currentTarget as HTMLInputElement).checked;
@@ -11595,6 +11723,46 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       event.preventDefault();
       openTrackContextMenu(trackId, event.clientX, event.clientY, row);
     });
+
+    // ── Quick actions and waveform seek ──────────────────────────────────────
+    // Capture phase so these never trigger the row's own "select track" click.
+    listEl.addEventListener('click', (event) => {
+      const target = event.target as Element;
+      const wave = target.closest<HTMLCanvasElement>('.row-wave');
+      if (wave) {
+        event.stopPropagation();
+        const audio = localAudioElement();
+        if (audio && audio.duration > 0 && String(audio.dataset.trackId ?? '') === String(activeTrackId)) {
+          const rect = wave.getBoundingClientRect();
+          audio.currentTime = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * audio.duration;
+          rowWaveLastRatio = -1;
+          scheduleRowWave();
+        }
+        return;
+      }
+      const button = target.closest<HTMLButtonElement>('.row-action');
+      if (!button) return;
+      event.stopPropagation();
+      event.preventDefault();
+      const row = button.closest<HTMLElement>('.row[data-id]');
+      const trackId = Number(row?.dataset.id);
+      if (!row || !Number.isFinite(trackId)) return;
+      const rect = button.getBoundingClientRect();
+      switch (button.dataset.action) {
+        case 'play': void selectTrack(String(trackId), true); break;
+        case 'preview': void previewTrack(trackId); break;
+        case 'add': openContextMenu({ x: rect.left, y: rect.bottom + 4, returnFocusTo: button, items: playlistSubmenu([trackId]) }); break;
+        case 'more': openTrackContextMenu(trackId, rect.left, rect.bottom + 4, button); break;
+      }
+    }, true);
+    // Media events do not bubble: listen in the capture phase to animate the ribbon while playing.
+    document.addEventListener('play', (event) => {
+      if ((event.target as HTMLElement | null)?.id === 'local-audio') scheduleRowWave();
+    }, true);
+    document.addEventListener('seeked', (event) => {
+      if ((event.target as HTMLElement | null)?.id === 'local-audio') { rowWaveLastRatio = -1; scheduleRowWave(); }
+    }, true);
+    applyRowEffects();
 
     // ── Keyboard playback toggle ─────────────────────────────────────────────
     document.addEventListener('keydown', (event) => {

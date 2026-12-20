@@ -3276,8 +3276,8 @@ body[data-list-density="compact"] .row span {
     color-mix(in srgb, var(--gn, var(--g)) 50%, var(--g)) 100%);
   transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.row.genre-tinted:hover::before { width: 8px; }
-.row.genre-tinted.active:hover::before { width: 10px; }
+body:not([data-row-fx="off"]) .row.genre-tinted:hover::before { width: 8px; }
+body:not([data-row-fx="off"]) .row.genre-tinted.active:hover::before { width: 10px; }
 
 /* Row edges bleed into the neighbour's colour; the tint fades out before the
    title and a faint veil sits behind the text (dark theme). */
@@ -3306,7 +3306,8 @@ body[data-list-density="compact"] .row span {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
 }
 
-/* Motion: pointer light, thumbnail lift, title nudge, arrival on selection. */
+/* Row effects (Settings → Preferences → "Row effects"): motion, quick actions,
+   key dots and the waveform ribbon. All gated so they can be switched off. */
 .row:not(.previewing)::after {
   content: '';
   position: absolute;
@@ -3316,18 +3317,69 @@ body[data-list-density="compact"] .row span {
   background: var(--row-glow);
   transition: opacity 0.22s ease;
 }
-.row:not(.previewing):hover::after { opacity: 1; }
+body:not([data-row-fx="off"]) .row:not(.previewing):hover::after { opacity: 1; }
 .row .thumb { transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.22s ease; }
-.row:hover .thumb { transform: translateY(-1px) scale(1.04); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45); }
+body:not([data-row-fx="off"]) .row:hover .thumb { transform: translateY(-1px) scale(1.04); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45); }
 .row > div:nth-child(3) { transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
-.row:hover > div:nth-child(3) { transform: translateX(2px); }
-.row.arrive { animation: row-arrive 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
+body:not([data-row-fx="off"]) .row:hover > div:nth-child(3) { transform: translateX(2px); }
+body:not([data-row-fx="off"]) .row.arrive { animation: row-arrive 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes row-arrive {
   0% { transform: translateX(-5px); filter: brightness(1.35); }
   100% { transform: none; filter: none; }
 }
+
+/* On hover the row makes room: BPM/Key glide left, clear of the quick actions. */
+body:not([data-row-fx="off"]) .row { transition: background 0.1s, box-shadow 0.1s, border-color 0.1s, padding-right 0.26s cubic-bezier(0.2, 0.8, 0.2, 1); }
+body:not([data-row-fx="off"]) .row:hover,
+body:not([data-row-fx="off"]) .row:focus-within { padding-right: 168px; }
+.row-actions {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  display: none;
+  gap: 6px;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(10px, -50%);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+body:not([data-row-fx="off"]) .row-actions { display: flex; }
+body:not([data-row-fx="off"]) .row:hover .row-actions,
+body:not([data-row-fx="off"]) .row:focus-within .row-actions { opacity: 1; pointer-events: auto; transform: translate(0, -50%); }
+.row-action {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid rgba(var(--fg-rgb), 0.18);
+  background: rgba(10, 14, 24, 0.88);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+:root[data-theme="light"] .row-action { background: rgba(255, 255, 255, 0.92); }
+.row-action:hover, .row-action:focus-visible { transform: scale(1.12); background: var(--orange); border-color: var(--orange); color: #111; outline: none; }
+
+/* Key / tempo compatibility dot against the selected song. */
+.row .compat-dot { display: none; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; vertical-align: 0; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.3); }
+body:not([data-row-fx="off"]) .row .compat-dot[data-level] { display: inline-block; }
+.row .compat-dot[data-level="good"] { background: #43d27a; box-shadow: 0 0 8px rgba(67, 210, 122, 0.55), 0 0 0 2px rgba(0, 0, 0, 0.3); }
+.row .compat-dot[data-level="ok"] { background: #ffb454; }
+.row .compat-dot[data-level="none"] { background: #4a5671; }
+
+/* Waveform ribbon along the bottom edge of the selected song (no height change). */
+.row-wave { display: none; position: absolute; left: 8px; right: 0; bottom: 0; width: calc(100% - 8px); height: 10px; cursor: pointer; z-index: 1; }
+body:not([data-row-fx="off"]) .row.active .row-wave { display: block; animation: row-wave-in 0.3s ease-out; }
+@keyframes row-wave-in { from { opacity: 0; transform: scaleY(0.2); } to { opacity: 1; transform: none; } }
+
 @media (prefers-reduced-motion: reduce) {
-  .row.genre-tinted::before, .row:not(.previewing)::after, .row .thumb, .row > div:nth-child(3) { transition: none; }
-  .row:hover .thumb, .row:hover > div:nth-child(3) { transform: none; }
-  .row.arrive { animation: none; }
+  .row.genre-tinted::before, .row:not(.previewing)::after, .row .thumb, .row > div:nth-child(3), .row-actions, .row-action { transition: none !important; }
+  body[data-row-fx] .row { transition: none !important; }
+  .row:hover .thumb, .row:hover > div:nth-child(3) { transform: none !important; }
+  .row.arrive, .row-wave { animation: none !important; }
 }
