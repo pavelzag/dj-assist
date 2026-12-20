@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -15,7 +17,7 @@ from typing import Callable, Optional
 
 from tqdm import tqdm
 
-from .analyzer import analyze_track, detect_key, read_tag_bpm
+from .analyzer import analyze_track, detect_key, ffmpeg_input_args, read_tag_bpm
 from .db import Database
 from .media import build_media_links
 
@@ -867,6 +869,23 @@ def _album_group_key(artist: Optional[str], album: Optional[str]) -> str:
     return f"{normalized_artist}::{normalized_album}"
 
 
+def _probe_duration(filepath: str) -> float:
+    """Duration via ffmpeg (already required for analysis; ffprobe may not be bundled)."""
+    if shutil.which("ffmpeg") is None:
+        return 0.0
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-hide_banner", *ffmpeg_input_args(filepath), "-f", "null", "-t", "0.01", "-"],
+            capture_output=True, text=True, timeout=30,
+        )
+        match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
+        if not match:
+            return 0.0
+        return int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])
+    except Exception:
+        return 0.0
+
+
 def extract_metadata(filepath: str, original_name: Optional[str] = None) -> dict:
     metadata = {
         "title": None,
@@ -914,6 +933,10 @@ def extract_metadata(filepath: str, original_name: Optional[str] = None) -> dict
             metadata["bitrate"] = round(float(getattr(info, "bitrate", 0.0) or 0.0) / 1000.0, 1)
     except Exception:
         pass
+
+    if not metadata["duration"]:
+        # mutagen cannot size MP4-in-ID3 files (and some broken MP3s); ask ffprobe.
+        metadata["duration"] = _probe_duration(filepath)
 
     # Use original_name (e.g. the Google Drive filename) for filename fallback so that
     # cache-path prefixes like fileId don't pollute artist/title.

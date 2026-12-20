@@ -27,6 +27,32 @@ class TrackAnalysis:
     key_confidence: float
 
 
+def mp4_after_id3_offset(audio_path: str) -> int:
+    """Byte offset of an MP4 stream hidden behind an ID3 tag, else 0.
+
+    Some downloads are AAC-in-MP4 (DASH) with an ID3v2 tag glued on the front
+    and a ``.mp3`` name. Decoders trust the ID3 header, assume MP3 and fail, so
+    callers skip the tag and let ffmpeg see the real container.
+    """
+    try:
+        with open(audio_path, "rb") as handle:
+            head = handle.read(10)
+            if len(head) < 10 or head[:3] != b"ID3" or any(b & 0x80 for b in head[6:10]):
+                return 0
+            size = (head[6] << 21) | (head[7] << 14) | (head[8] << 7) | head[9]
+            offset = 10 + size + (10 if head[5] & 0x10 else 0)
+            handle.seek(offset)
+            box = handle.read(8)
+            return offset if len(box) == 8 and box[4:8] in (b"ftyp", b"styp") else 0
+    except OSError:
+        return 0
+
+
+def ffmpeg_input_args(audio_path: str) -> list[str]:
+    offset = mp4_after_id3_offset(audio_path)
+    return (["-skip_initial_bytes", str(offset)] if offset else []) + ["-i", audio_path]
+
+
 def _load_audio(audio_path: str, duration: int | float | None):
     try:
         import librosa
@@ -45,8 +71,7 @@ def _load_audio(audio_path: str, duration: int | float | None):
             "ffmpeg",
             "-v",
             "error",
-            "-i",
-            audio_path,
+            *ffmpeg_input_args(audio_path),
             "-ac",
             "1",
             "-ar",
@@ -56,7 +81,8 @@ def _load_audio(audio_path: str, duration: int | float | None):
             "pipe:1",
         ]
         if duration is not None:
-            command[5:5] = ["-t", str(duration)]
+            command.insert(command.index("-ac"), "-t")
+            command.insert(command.index("-ac"), str(duration))
         env = os.environ.copy()
         env.update({"AV_LOG_FORCE_NOCOLOR": "1"})
         raw = subprocess.check_output(command, stderr=subprocess.DEVNULL, env=env)
@@ -73,7 +99,7 @@ def has_decoding_error(audio_path: str) -> bool:
         env = os.environ.copy()
         env.update({"AV_LOG_FORCE_NOCOLOR": "1"})
         subprocess.check_output(
-            ["ffmpeg", "-v", "error", "-i", audio_path, "-t", "1", "-f", "null", "-"],
+            ["ffmpeg", "-v", "error", *ffmpeg_input_args(audio_path), "-t", "1", "-f", "null", "-"],
             stderr=subprocess.DEVNULL,
             env=env,
         )
