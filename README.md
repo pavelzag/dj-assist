@@ -5,6 +5,7 @@ DJ Assist is a desktop music-library tool for DJs. It scans local music folders,
 ## Table of Contents
 
 - [Features](#features)
+- [What's New](#whats-new)
 - [Screenshots](#screenshots)
 - [Architecture](#architecture)
 - [Requirements](#requirements)
@@ -29,6 +30,24 @@ DJ Assist is a desktop music-library tool for DJs. It scans local music folders,
 - playlist creation and editing with compatibility-aware next-track recommendations
 - bulk actions for tags, ignore state, delete, add-to-playlist, BPM reanalysis, and artwork refresh
 - runtime diagnostics, startup diagnostics, preferences, source preference switching, activity logs, and library reset
+
+---
+
+## What's New
+
+New since the May 2026 release (v0.6.64), up to v0.6.69:
+
+- **Playlist flow view:** see how BPM moves through a set, which transitions work, and suggestions for tracks to bridge a difficult mix.
+- **Reorder playlists:** drag tracks or use the keyboard, with undo.
+- **Export playlists:** save a set for Rekordbox, as an M3U8 playlist, or as a plain-text tracklist.
+- **Camelot wheel:** pick a key from the wheel and show only tracks that mix well with it.
+- **Genres:** genre colours you can customise, quick genre toggles above the track list, and automatic genre lookup for tracks that have none.
+- **Saved filters:** keep the filters you use often and reapply them in one click.
+- **Quick drop preview:** press P to hear a track's drop while the main track plays quieter.
+- **Right-click menu:** common track actions in one place.
+- **Light theme:** choose light, dark, or follow your system.
+- **Smoother playback:** selecting a track no longer makes the audio skip.
+- **Smaller app:** a noticeably smaller download and install.
 
 ---
 
