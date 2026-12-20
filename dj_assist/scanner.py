@@ -17,7 +17,7 @@ from typing import Callable, Optional
 
 from tqdm import tqdm
 
-from .analyzer import analyze_track, detect_key, ffmpeg_input_args, read_tag_bpm
+from .analyzer import analyze_track, detect_key, ffmpeg_input_args, playable_path, read_tag_bpm
 from .db import Database
 from .media import build_media_links
 
@@ -871,6 +871,15 @@ def _album_group_key(artist: Optional[str], album: Optional[str]) -> str:
 
 def _probe_duration(filepath: str) -> float:
     """Duration via ffmpeg (already required for analysis; ffprobe may not be bundled)."""
+    try:
+        from mutagen.mp4 import MP4
+
+        with playable_path(filepath) as clean_path:
+            length = float(MP4(clean_path).info.length)
+        if length > 0:
+            return length
+    except Exception:
+        pass
     if shutil.which("ffmpeg") is None:
         return 0.0
     try:

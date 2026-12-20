@@ -4,6 +4,9 @@ from dataclasses import dataclass
 import warnings
 import subprocess
 import os
+import shutil
+import tempfile
+from contextlib import contextmanager
 from shutil import which
 from typing import Optional
 
@@ -53,7 +56,37 @@ def ffmpeg_input_args(audio_path: str) -> list[str]:
     return (["-skip_initial_bytes", str(offset)] if offset else []) + ["-i", audio_path]
 
 
+@contextmanager
+def playable_path(audio_path: str):
+    """Yield a path decoders can read, even when MP4 audio hides behind ID3.
+
+    The packaged app has no ffmpeg, so instead of relying on it we write a
+    temporary ``.m4a`` copy without the ID3 prefix. Ordinary files pass through
+    untouched.
+    """
+    offset = mp4_after_id3_offset(audio_path)
+    if not offset:
+        yield audio_path
+        return
+    handle = tempfile.NamedTemporaryFile(suffix=".m4a", delete=False)
+    try:
+        with open(audio_path, "rb") as source:
+            source.seek(offset)
+            shutil.copyfileobj(source, handle)
+        handle.close()
+        yield handle.name
+    finally:
+        handle.close()
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+
+
 def _load_audio(audio_path: str, duration: int | float | None):
+    if mp4_after_id3_offset(audio_path):
+        with playable_path(audio_path) as clean_path:
+            return _load_audio(clean_path, duration)
     try:
         import librosa
 
