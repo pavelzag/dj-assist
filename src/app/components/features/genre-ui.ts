@@ -67,6 +67,20 @@ export function applyGenreRowStyle(row: HTMLElement, track: TrackLike, mode: Gen
   else row.style.removeProperty('--g');
 }
 
+/**
+ * Soft seam between neighbouring songs: each row learns the genre colour of the
+ * row above (--gp) and below (--gn) so the stripe and row edges can blend.
+ * Neighbours without a colour (or at a window edge) leave the variable unset,
+ * which makes the row blend with itself, i.e. no seam.
+ */
+export function applySeamNeighbours(row: HTMLElement, prev: TrackLike | undefined, next: TrackLike | undefined, mode: GenreDisplayMode): void {
+  const tinted = mode !== 'off' && mode !== 'label';
+  const prevColor = tinted && prev ? trackGenreInfo(prev)?.color : null;
+  const nextColor = tinted && next ? trackGenreInfo(next)?.color : null;
+  if (prevColor) row.style.setProperty('--gp', prevColor); else row.style.removeProperty('--gp');
+  if (nextColor) row.style.setProperty('--gn', nextColor); else row.style.removeProperty('--gn');
+}
+
 /** Parse a multi-genre filter ("Electro,Dance") into its parts. */
 export function genreFilterParts(value: string): string[] {
   return String(value ?? '').split(',').map((part) => part.trim()).filter(Boolean);

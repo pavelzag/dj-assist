@@ -6,7 +6,7 @@ import { matchesGenreFilter, matchesKeyFilter, matchesTrackSearchQuery } from '@
 import { appFlavor as resolveAppFlavor } from '@/lib/app-flavor';
 import { compatibleKeys, toCamelot } from '@/lib/camelot';
 import { GENRE_FAMILIES, KNOWN_GENRES, defaultGenreColor, setGenreColorOverrides } from '@/lib/genres';
-import { GENRE_DISPLAY_MODES, applyGenreRowStyle, genreColorStyle, genreFilterParts, genrePillMarkup, parseGenreDisplayMode, trackGenreInfo, trackGenreLabel, type GenreDisplayMode } from './features/genre-ui';
+import { GENRE_DISPLAY_MODES, applyGenreRowStyle, genreColorStyle, genreFilterParts, genrePillMarkup, parseGenreDisplayMode, trackGenreInfo, trackGenreLabel, type GenreDisplayMode, applySeamNeighbours } from './features/genre-ui';
 import { flowBpm, flowKey, mountSetFlowChart, pickBridgeTrack, summarizeFlow, transitionBadgeMarkup } from './features/set-flow';
 import { closeCamelotWheel, isCamelotWheelOpen, openCamelotWheel } from './features/camelot-wheel';
 import { closeContextMenu, isContextMenuOpen, openContextMenu, type MenuItem } from './features/context-menu';
@@ -7142,7 +7142,15 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     function updateTrackRowElement(row: HTMLElement, track: Record<string, unknown>) {
       const signature = buildTrackRowSignature(track);
       row.dataset.id = String(track.id);
+      const becameActive = Number(track.id) === activeTrackId && !row.classList.contains('active') && row.dataset.signature !== undefined;
       row.classList.toggle('active', Number(track.id) === activeTrackId);
+      if (becameActive) {
+        // Subtle arrival when the active song changes (CSS handles reduced motion).
+        row.classList.remove('arrive');
+        void row.offsetWidth;
+        row.classList.add('arrive');
+        row.addEventListener('animationend', () => row.classList.remove('arrive'), { once: true });
+      }
       row.classList.toggle('flash', Number(track.id) === selectionFlashTrackId);
       row.classList.toggle('previewing', currentPreviewTrackId() === Number(track.id));
       applyGenreRowStyle(row, track, preferences.genreDisplay);
@@ -7179,10 +7187,11 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         spacer.style.height = `${topOffset}px`;
         children.push(spacer);
       }
-      for (const track of rowsSource) {
+      for (const [index, track] of rowsSource.entries()) {
         const key = String(track.id);
         const row = existingRows.get(key) ?? createTrackRowElement(track);
         updateTrackRowElement(row, track);
+        applySeamNeighbours(row, rowsSource[index - 1], rowsSource[index + 1], preferences.genreDisplay);
         existingRows.delete(key);
         children.push(row);
       }
@@ -11573,6 +11582,11 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       document.addEventListener('mouseup', () => setTimeout(restore, 0), { once: true });
       setTimeout(restore, 1500);
     }, true);
+    // Hover light: the CSS glow follows the pointer along the row it is over.
+    listEl.addEventListener('mousemove', (event) => {
+      const row = (event.target as Element).closest<HTMLElement>('.row');
+      if (row) row.style.setProperty('--mx', `${event.clientX - row.getBoundingClientRect().left}px`);
+    }, { passive: true });
     listEl.addEventListener('contextmenu', (event) => {
       const row = (event.target as Element).closest<HTMLElement>('.row[data-id]');
       if (!row) return;

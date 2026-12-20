@@ -3252,3 +3252,82 @@ body[data-list-density="compact"] .row span {
   .row.previewing::after { animation: none; transform: none; }
   .camelot-wheel .wheel-seg, .set-track-move { transition: none; }
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   Song list polish: soft genre seam, readable titles, motion
+   ══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --row-seam: 4px;
+  --row-scrim: linear-gradient(90deg, rgba(6, 8, 14, 0.34) 0, rgba(6, 8, 14, 0.34) 62%, transparent 100%);
+  --row-glow: radial-gradient(380px circle at var(--mx, 50%) 50%, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.03) 45%, transparent 72%);
+}
+:root[data-theme="light"] {
+  --row-scrim: none;
+  --row-glow: radial-gradient(380px circle at var(--mx, 50%) 50%, rgba(255, 108, 0, 0.10), rgba(255, 108, 0, 0.03) 45%, transparent 72%);
+}
+
+/* Soft seam: the stripe ends on the half-way colour between neighbours, so the
+   colour is continuous across the boundary instead of jumping. */
+.row.genre-tinted::before {
+  background: linear-gradient(to bottom,
+    color-mix(in srgb, var(--gp, var(--g)) 50%, var(--g)) 0,
+    var(--g) var(--row-seam),
+    var(--g) calc(100% - var(--row-seam)),
+    color-mix(in srgb, var(--gn, var(--g)) 50%, var(--g)) 100%);
+  transition: width 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.row.genre-tinted:hover::before { width: 8px; }
+.row.genre-tinted.active:hover::before { width: 10px; }
+
+/* Row edges bleed into the neighbour's colour; the tint fades out before the
+   title and a faint veil sits behind the text (dark theme). */
+.row.genre-tinted:not(.active):not(:hover) {
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--gp, var(--g)) 26%, transparent) 0, transparent var(--row-seam)),
+    linear-gradient(to top, color-mix(in srgb, var(--gn, var(--g)) 26%, transparent) 0, transparent var(--row-seam)),
+    var(--row-scrim, none),
+    linear-gradient(90deg, color-mix(in srgb, var(--g) 30%, transparent) 0%, color-mix(in srgb, var(--g) 6%, transparent) 40%, color-mix(in srgb, var(--g) 6%, transparent) 100%);
+}
+.row.genre-tinted.genre-fill:not(.active):not(:hover) {
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--gp, var(--g)) 26%, transparent) 0, transparent var(--row-seam)),
+    linear-gradient(to top, color-mix(in srgb, var(--gn, var(--g)) 26%, transparent) 0, transparent var(--row-seam)),
+    var(--row-scrim, none),
+    linear-gradient(color-mix(in srgb, var(--g) 32%, transparent), color-mix(in srgb, var(--g) 32%, transparent));
+}
+
+/* Brighter title and subtitle on tinted rows (dark theme). */
+:root:not([data-theme="light"]) .row.genre-tinted:not(.active) > div:nth-child(3) strong {
+  color: #f6f8ff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+:root:not([data-theme="light"]) .row.genre-tinted:not(.active) > div:nth-child(3) span:not(.genre-pill) {
+  color: #a3b3d2;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+
+/* Motion: pointer light, thumbnail lift, title nudge, arrival on selection. */
+.row:not(.previewing)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: var(--row-glow);
+  transition: opacity 0.22s ease;
+}
+.row:not(.previewing):hover::after { opacity: 1; }
+.row .thumb { transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.22s ease; }
+.row:hover .thumb { transform: translateY(-1px) scale(1.04); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45); }
+.row > div:nth-child(3) { transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.row:hover > div:nth-child(3) { transform: translateX(2px); }
+.row.arrive { animation: row-arrive 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes row-arrive {
+  0% { transform: translateX(-5px); filter: brightness(1.35); }
+  100% { transform: none; filter: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .row.genre-tinted::before, .row:not(.previewing)::after, .row .thumb, .row > div:nth-child(3) { transition: none; }
+  .row:hover .thumb, .row:hover > div:nth-child(3) { transform: none; }
+  .row.arrive { animation: none; }
+}
