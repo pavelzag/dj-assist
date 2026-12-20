@@ -14,10 +14,10 @@ on:
         required: false
         type: string
       notarize:
-        description: Submit builds to Apple notarization
+        description: Submit builds to Apple notarization (without it macOS warns that it could not verify the app)
         required: false
         type: boolean
-        default: false
+        default: true
       make_latest:
         description: Mark this release as the latest release on GitHub
         required: false
