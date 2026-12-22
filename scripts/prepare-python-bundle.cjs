@@ -248,11 +248,12 @@ const STDLIB_TRIM = [
 // pip/setuptools/wheel are only needed to build the bundle, never at runtime.
 // scikit-learn comes in through librosa but is only used by librosa.segment and
 // librosa.decompose, which DJ Assist does not call (70 native files, ~47 MB).
+// narwhals is only a scikit-learn dependency, so it goes with it.
 const SITE_PACKAGES_TRIM = [
   'pip', 'setuptools', 'wheel', '_distutils_hack', 'distutils-precedence.pth', 'pkg_resources',
-  'sklearn', 'scikit_learn.libs',
+  'sklearn', 'scikit_learn.libs', 'narwhals',
 ];
-const SITE_PACKAGES_TRIM_PREFIXES = ['pip-', 'setuptools-', 'wheel-', 'scikit_learn-'];
+const SITE_PACKAGES_TRIM_PREFIXES = ['pip-', 'setuptools-', 'wheel-', 'scikit_learn-', 'narwhals-'];
 const BIN_TRIM_PREFIXES = ['idle', '2to3', 'pydoc', 'pip', 'wheel', 'f2py', 'numba', 'pygmentize', 'markdown-it', 'flask', 'normalizer', 'tqdm', 'mid3', 'moggsplit', 'mutagen-'];
 const LIB_TRIM_PREFIXES = ['tcl', 'tk', 'itcl', 'thread', 'libtcl', 'libtk', 'Tix', 'sqlite3.'];
 const SOURCE_ONLY_EXTENSIONS = new Set(['.pyx', '.pxd', '.pxi', '.c', '.cpp', '.h', '.hpp', '.f', '.f90', '.exe']);

@@ -10,6 +10,12 @@ const sourcePublic = path.join(repoRoot, 'public');
 const targetPublic = path.join(standaloneRoot, 'public');
 const targetEnvLocal = path.join(standaloneRoot, '.env.local');
 
+// Traced into the standalone output but never loaded by the packaged server:
+// image optimisation (sharp) is off, and TypeScript and browser data are build-only.
+const UNUSED_MODULES = ['sharp', '@img', 'typescript', 'caniuse-lite'];
+// A local logs/ folder gets traced into builds made on a developer machine.
+const LOCAL_ONLY_DIRS = ['logs'];
+
 function copyTree(source, target) {
   if (!fs.existsSync(source)) return;
   fs.rmSync(target, { recursive: true, force: true });
@@ -30,6 +36,12 @@ function main() {
   copyTree(sourceStatic, targetStatic);
   copyTree(sourcePublic, targetPublic);
   fs.rmSync(targetEnvLocal, { force: true });
+  for (const name of LOCAL_ONLY_DIRS) {
+    fs.rmSync(path.join(standaloneRoot, name), { recursive: true, force: true });
+  }
+  for (const name of UNUSED_MODULES) {
+    fs.rmSync(path.join(standaloneRoot, 'node_modules', name), { recursive: true, force: true });
+  }
 
   console.log(`Prepared standalone static assets at ${targetStatic}`);
   console.log(`Prepared standalone public assets at ${targetPublic}`);

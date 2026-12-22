@@ -121,6 +121,7 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -U pip
 pip install -r requirements.txt
+pip install "google-cloud-storage>=2.18.0"  # backfill only, not bundled with the app
 ```
 
 ### 2. Point the CLI at the populated DJ Assist database
@@ -232,7 +233,7 @@ gcloud storage ls "gs://dj-assist-album-art/album-art/**" | sed -n '1,20p'
 `google-cloud-storage is required`
 
 - activate the project virtualenv
-- run `pip install -r requirements.txt`
+- run `pip install "google-cloud-storage>=2.18.0"`
 
 `403` from GCS uploads
 

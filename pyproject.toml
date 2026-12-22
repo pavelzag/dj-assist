@@ -6,7 +6,6 @@ requires-python = ">=3.11"
 dependencies = [
     "click>=8.1.0",
     "flask>=3.0.0",
-    "google-cloud-storage>=2.18.0",
     "requests>=2.31.0",
     "psycopg[binary]>=3.1.19",
     "sqlalchemy>=2.0.0",
@@ -15,6 +14,10 @@ dependencies = [
     "rich>=13.0.0",
     "tqdm>=4.66.0",
 ]
+
+[project.optional-dependencies]
+# Only for the album-art backfill command; the app uploads through its local server.
+gcs = ["google-cloud-storage>=2.18.0"]
 
 [project.scripts]
 dj-assist = "dj_assist.cli:main"

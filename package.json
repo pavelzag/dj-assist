@@ -78,7 +78,9 @@
       "requirements.txt",
       "pyproject.toml",
       "package.json",
-      "!node_modules/**/*"
+      "!node_modules/**/*",
+      "!electron/assets/app-icon.iconset{,/**/*}",
+      "!electron/assets/app-icon.icns"
     ],
     "extraResources": [
       {
@@ -101,6 +103,9 @@
     },
     "mac": {
       "category": "public.app-category.music",
+      "electronLanguages": [
+        "en"
+      ],
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "electron/entitlements.mac.plist",
