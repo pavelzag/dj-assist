@@ -3374,12 +3374,13 @@ body:not([data-row-fx="off"]) .row .compat-dot[data-level] { display: inline-blo
 
 /* Waveform ribbon along the bottom edge of the selected song (no height change). */
 .row-wave { display: none; position: absolute; left: 8px; right: 0; bottom: 0; width: calc(100% - 8px); height: 10px; cursor: pointer; z-index: 1; }
-body:not([data-row-fx="off"]) .row.active .row-wave { display: block; animation: row-wave-in 0.3s ease-out; }
+body:not([data-row-fx="off"]) .row.active .row-wave { display: block; }
+body:not([data-row-fx="off"]) .row.active .row-wave.entering { animation: row-wave-in 0.3s ease-out; }
 @keyframes row-wave-in { from { opacity: 0; transform: scaleY(0.2); } to { opacity: 1; transform: none; } }
 
 @media (prefers-reduced-motion: reduce) {
   .row.genre-tinted::before, .row:not(.previewing)::after, .row .thumb, .row > div:nth-child(3), .row-actions, .row-action { transition: none !important; }
   body[data-row-fx] .row { transition: none !important; }
   .row:hover .thumb, .row:hover > div:nth-child(3) { transform: none !important; }
-  .row.arrive, .row-wave { animation: none !important; }
+  .row.arrive, .row .row-wave { animation: none !important; }
 }

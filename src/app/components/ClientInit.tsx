@@ -185,6 +185,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     const frontendLogCollapsedKey = 'dj-assist-frontend-log-collapsed';
     type Preferences = {
       rowEffects: boolean;
+      rowWaveform: boolean;
       autoplayOnSelect: boolean;
       loadLibraryOnStartup: boolean;
       defaultListDensity: 'comfortable' | 'compact';
@@ -208,6 +209,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     };
     const defaultPreferences: Preferences = {
       rowEffects: true,
+      rowWaveform: true,
       autoplayOnSelect: true,
       loadLibraryOnStartup: true,
       defaultListDensity: 'comfortable',
@@ -487,6 +489,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         const parsed = JSON.parse(value) as Partial<Preferences>;
         return {
           rowEffects: parsed.rowEffects !== false,
+          rowWaveform: parsed.rowWaveform !== false,
           autoplayOnSelect: parsed.autoplayOnSelect !== false,
           loadLibraryOnStartup: parsed.loadLibraryOnStartup !== false,
           defaultListDensity: parsed.defaultListDensity === 'compact' ? 'compact' : 'comfortable',
@@ -7147,7 +7150,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
 
     function tickRowWave() {
       rowWaveRaf = 0;
-      if (!preferences.rowEffects || activeTrackId == null) return;
+      if (!preferences.rowEffects || !preferences.rowWaveform || activeTrackId == null) return;
       const canvas = listEl.querySelector<HTMLCanvasElement>('.row.active .row-wave');
       const data = rowWaveCache.get(activeTrackId);
       if (!canvas || !data || typeof data === 'string') return;
@@ -7167,12 +7170,20 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
     }
 
     function ensureRowWave(row: HTMLElement) {
-      if (!preferences.rowEffects || !row.classList.contains('active')) return;
+      if (!preferences.rowEffects || !preferences.rowWaveform || !row.classList.contains('active')) {
+        row.querySelector('.row-wave')?.remove();
+        return;
+      }
       const trackId = Number(row.dataset.id);
       if (!Number.isFinite(trackId)) return;
       if (!row.querySelector('.row-wave')) {
         const canvas = document.createElement('canvas');
-        canvas.className = 'row-wave';
+        canvas.className = 'row-wave entering';
+        // Grow in once: a CSS animation on the base class would replay whenever the row is re-inserted.
+        canvas.addEventListener('animationend', (event) => {
+          event.stopPropagation();
+          canvas.classList.remove('entering');
+        }, { once: true });
         canvas.width = 480;
         canvas.height = 28;
         canvas.title = 'Click to seek';
@@ -7275,7 +7286,10 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
       applyGenreRowStyle(row, track, preferences.genreDisplay);
       if (row.dataset.signature === signature) return;
       row.dataset.signature = signature;
+      // Carry the drawn ribbon over, so a metadata refresh does not blank it.
+      const wave = row.querySelector('.row-wave');
       row.innerHTML = trackRowMarkup(track);
+      if (wave) row.appendChild(wave);
       bindTrackRowEvents(row);
     }
 
@@ -7322,7 +7336,14 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         spacer.style.height = `${bottomOffset}px`;
         children.push(spacer);
       }
-      listEl.replaceChildren(...children);
+      // Patch in place: replaceChildren() would detach and re-insert unchanged rows on every scan refresh.
+      const keep = new Set<Node>(children);
+      for (const node of Array.from(listEl.childNodes)) {
+        if (!keep.has(node)) node.remove();
+      }
+      children.forEach((child, index) => {
+        if (listEl.childNodes[index] !== child) listEl.insertBefore(child, listEl.childNodes[index] ?? null);
+      });
     }
 
     function renderVisibleTrackWindow(sorted: Record<string, unknown>[], scrollTop: number) {
@@ -10263,6 +10284,7 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
             <div class="scan-log-head"><strong>Preferences</strong></div>
             <div class="preferences-list">
               <label class="preference-row"><input id="pref-row-effects" type="checkbox" ${preferences.rowEffects ? 'checked' : ''} /><span>Row effects (hover motion, quick actions, key dots, waveform)</span></label>
+              <label class="preference-row"><input id="pref-row-waveform" type="checkbox" ${preferences.rowWaveform ? 'checked' : ''} ${preferences.rowEffects ? '' : 'disabled'} /><span>Waveform on the selected song in the list</span></label>
               <label class="preference-row"><input id="pref-autoplay-on-select" type="checkbox" ${preferences.autoplayOnSelect ? 'checked' : ''} /><span>Autoplay when selecting tracks</span></label>
               <label class="preference-row"><input id="pref-load-library-on-startup" type="checkbox" ${preferences.loadLibraryOnStartup ? 'checked' : ''} /><span>Load existing library on startup</span></label>
               <label class="preference-row"><input id="pref-scan-progress-toasts" type="checkbox" ${preferences.scanProgressToasts ? 'checked' : ''} /><span>Show scan progress toasts</span></label>
@@ -10440,6 +10462,13 @@ export default function ClientInit({ adapter }: { adapter: PlatformAdapter }) {
         preferences.rowEffects = (event.currentTarget as HTMLInputElement).checked;
         savePreferences();
         applyRowEffects();
+        const waveformToggle = document.getElementById('pref-row-waveform') as HTMLInputElement | null;
+        if (waveformToggle) waveformToggle.disabled = !preferences.rowEffects;
+        renderList(tracks);
+      });
+      document.getElementById('pref-row-waveform')?.addEventListener('change', (event) => {
+        preferences.rowWaveform = (event.currentTarget as HTMLInputElement).checked;
+        savePreferences();
         renderList(tracks);
       });
       document.getElementById('pref-autoplay-on-select')?.addEventListener('change', (event) => {
